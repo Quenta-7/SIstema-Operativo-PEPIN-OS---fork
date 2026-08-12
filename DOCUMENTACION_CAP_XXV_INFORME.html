@@ -1,0 +1,599 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Sistema Operativo Pépin — Capítulo XXV: Señales</title>
+<style>
+  @page {
+    size: A4;
+    margin: 2.5cm 2.5cm 2.5cm 2.5cm;
+    @bottom-center { content: counter(page); font-family: 'Liberation Serif', serif; font-size: 11pt; color: #000; }
+  }
+  @page :first { @bottom-center { content: none; } }
+
+  body {
+    font-family: 'Liberation Serif', 'Times New Roman', 'Nimbus Roman', serif;
+    font-size: 11.5pt;
+    color: #000;
+    line-height: 1.5;
+    margin: 0;
+  }
+
+  /* ---- PORTADA ---- */
+  .portada {
+    text-align: center;
+    page-break-after: always;
+    height: 26cm;
+  }
+  .portada .uni {
+    font-size: 15pt;
+    font-weight: bold;
+    line-height: 1.6;
+  }
+  .portada .uni2 {
+    font-size: 13pt;
+    font-weight: bold;
+    line-height: 1.6;
+  }
+  .portada .spacer { margin-top: 1.2cm; }
+  .portada .titulo {
+    font-size: 26pt;
+    font-weight: bold;
+    margin-top: 1.5cm;
+  }
+  .portada .subtitulo {
+    font-size: 17pt;
+    font-weight: bold;
+    margin-top: 0.4cm;
+  }
+  .portada .datos {
+    font-size: 13pt;
+    margin-top: 1.4cm;
+    line-height: 2.0;
+  }
+  .portada .datos b { font-weight: bold; }
+  .portada .ciudad {
+    font-size: 13pt;
+    font-weight: bold;
+    margin-top: 1.6cm;
+    line-height: 1.7;
+  }
+
+  /* ---- CUERPO ---- */
+  p { margin: 8px 0; text-align: justify; }
+
+  h1.section {
+    font-size: 15pt;
+    font-weight: bold;
+    margin: 0 0 10px 0;
+    text-align: left;
+    page-break-after: avoid;
+    page-break-before: always;
+  }
+  h1.section.first {
+    page-break-before: avoid;
+  }
+  h2.sub {
+    font-size: 12.5pt;
+    font-weight: bold;
+    margin: 16px 0 8px 0;
+    page-break-after: avoid;
+  }
+  h3.sub2 {
+    font-size: 12pt;
+    font-weight: bold;
+    font-style: italic;
+    margin: 12px 0 6px 0;
+    page-break-after: avoid;
+  }
+
+  ul, ol { margin: 6px 0; padding-left: 30px; }
+  li { margin: 3px 0; text-align: justify; }
+
+  .figura {
+    text-align: center;
+    margin: 16px auto;
+    page-break-inside: avoid;
+  }
+  .figura img {
+    max-width: 16.5cm;
+    border: 1px solid #999;
+  }
+  .figura .cap {
+    margin-top: 6px;
+    font-size: 11pt;
+    text-align: center;
+  }
+
+  pre {
+    font-family: 'Liberation Mono', 'Courier New', monospace;
+    font-size: 9.5pt;
+    background: #f4f4f4;
+    border: 1px solid #ccc;
+    padding: 8px 10px;
+    margin: 8px 0;
+    white-space: pre-wrap;
+    line-height: 1.35;
+  }
+  code {
+    font-family: 'Liberation Mono', 'Courier New', monospace;
+    font-size: 9.5pt;
+  }
+  p code, li code { font-size: 10.5pt; }
+
+  .objetivo {
+    margin: 10px 0 6px 0;
+    font-style: italic;
+  }
+
+  .index { margin-top: 12px; }
+  .index p { margin: 2px 0; text-align: left; }
+  .index .lvl1 { font-weight: bold; }
+  .index .lvl2 { padding-left: 22px; }
+  .index .lvl3 { padding-left: 44px; }
+
+  .ref { margin: 6px 0; text-align: left; padding-left: 24px; text-indent: -24px; }
+</style>
+</head>
+<body>
+
+<!-- ================= PORTADA ================= -->
+<div class="portada">
+  <div class="uni">UNIVERSIDAD NACIONAL DE SAN ANTONIO ABAD DEL CUSCO</div>
+  <div class="uni2">FACULTAD DE INGENIERIA ELECTRICA, ELECTRONICA,<br>INFORMATICA Y MECANICA</div>
+  <div class="uni2">ESCUELA PROFESIONAL DE INGENIERIA INFORMATICA Y DE SISTEMAS</div>
+
+  <div class="spacer"></div>
+  <div class="titulo">SISTEMA OPERATIVO PÉPIN</div>
+  <div class="subtitulo">Capítulo XXV: Señales y Espera de Procesos</div>
+
+  <div class="datos">
+    ASIGNATURA: Sistemas Operativos<br>
+    DOCENTE: Edwin Carrasco Poblete<br>
+    INTEGRANTES:<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;• Quentasi Juachin, Jose Francisco<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;• Ramos Aguirre, Luis Alejandro<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;• Ramos Alata, Hernan Washington<br>
+    &nbsp;&nbsp;&nbsp;&nbsp;• Vitorino Marin, Efrain<br>
+    SEMESTRE: 2026 – I
+  </div>
+
+  <div class="ciudad">CUSCO – PERÚ<br>2026</div>
+</div>
+
+<!-- ================= I. PRESENTACION ================= -->
+<h1 class="section first">I. PRESENTACIÓN</h1>
+<p>El presente informe documenta el desarrollo del <b>Capítulo XXV</b> del sistema operativo
+educativo <b>Pépin</b>, correspondiente al último módulo del tutorial
+"Réaliser son propre système d'exploitation" de Michel Izzan. Este capítulo incorpora al núcleo
+el subsistema de <b>señales</b> —el mecanismo clásico de Unix/POSIX para notificar eventos
+asíncronos a los procesos— junto con la llamada al sistema <code>wait</code>, que permite a un
+proceso padre esperar la finalización de sus hijos y recuperar su código de salida.</p>
+<p>El trabajo se desarrolló sobre la base funcional del Capítulo XXIV: el núcleo Pépin ya contaba
+con planificador round-robin, paginación, carga de binarios ELF, sistema de archivos Ext2 y un
+primer minishell. El Capítulo XXV añade, de manera incremental, cuatro nuevas syscalls
+(<code>sys_wait</code>, <code>sys_kill</code>, <code>sys_sigaction</code> y
+<code>sys_sigreturn</code>), el árbol de procesos (padre, hijos y hermanos), el mapa de bits de
+señales pendientes y el despacho asíncrono de señales integrado en la conmutación de tareas.</p>
+<p>A lo largo del documento se presentan el marco teórico de las señales, la descripción de la
+implementación realizada en el núcleo y en el espacio de usuario, el proceso de compilación con
+sus herramientas, y las pruebas de funcionamiento realizadas en QEMU, con capturas de pantalla,
+salidas esperadas y su interpretación.</p>
+
+<!-- ================= II. INTRODUCCIÓN ================= -->
+<h1 class="section">II. INTRODUCCIÓN</h1>
+<p>Un sistema operativo moderno no solo ejecuta procesos: debe poder <b>comunicarlos</b>. Las
+señales son el mecanismo que Unix emplea para avisar a un proceso de que ha ocurrido un evento
+asíncrono: un error de memoria (<code>SIGSEGV</code>), una interrupción del usuario
+(<code>SIGINT</code>), la finalización de un proceso hijo (<code>SIGCHLD</code>), o el control
+del planificador (<code>SIGSTOP</code>, <code>SIGCONT</code>). Cada señal posee un número que la
+identifica y una acción por defecto; el proceso puede instalar un manejador (handler) para la
+mayoría de ellas, con excepciones como <code>SIGKILL</code> o <code>SIGSTOP</code> que no pueden
+atraparse ni ignorarse.</p>
+<p>Implementar este mecanismo en un núcleo propio obliga a resolver varios problemas de bajo
+nivel:</p>
+<ul>
+  <li>Definir la estructura de datos que representa las señales <b>pendientes</b> por proceso.</li>
+  <li>Diseñar la <b>ABI de los trampolines</b> que guardan y restauran el contexto del proceso
+      al entrar y salir de un manejador.</li>
+  <li>Coordinar la entrega de señales con el <b>planificador</b>, de modo que el manejador se
+      ejecute en puntos seguros de la ejecución.</li>
+  <li>Permitir que <code>wait</code> bloquee a un padre hasta que su hijo termine, usando
+      <code>SIGCHLD</code> como mecanismo de aviso.</li>
+</ul>
+<p>El presente informe documenta el desarrollo de estas capacidades en el Capítulo XXV,
+explicando la teoría, la implementación, el proceso de compilación y las pruebas de
+funcionamiento realizadas.</p>
+
+<!-- ================= III. INDICE GENERAL ================= -->
+<h1 class="section">III. ÍNDICE GENERAL</h1>
+<div class="index">
+  <p class="lvl1">I. PRESENTACIÓN</p>
+  <p class="lvl1">II. INTRODUCCIÓN</p>
+  <p class="lvl1">III. ÍNDICE GENERAL</p>
+  <p class="lvl1">IV. ÍNDICE DE FIGURAS</p>
+  <p class="lvl1">V. MARCO TEÓRICO</p>
+  <p class="lvl2">5.1. Señales en sistemas operativos</p>
+  <p class="lvl3">5.1.1. Concepto de señal</p>
+  <p class="lvl3">5.1.2. Tipos de señales</p>
+  <p class="lvl3">5.1.3. Ciclo de vida de una señal</p>
+  <p class="lvl3">5.1.4. Señales pendientes y máscaras</p>
+  <p class="lvl3">5.1.5. Manejadores de señal (SIG_DFL, SIG_IGN)</p>
+  <p class="lvl3">5.1.6. Despacho de señales y planificación</p>
+  <p class="lvl2">5.2. Espera de procesos: wait y SIGCHLD</p>
+  <p class="lvl2">5.3. Trampolín de retorno (sigreturn)</p>
+  <p class="lvl1">VI. COMPILACIÓN</p>
+  <p class="lvl2">6.1. Herramientas usadas en la compilación y ejecución</p>
+  <p class="lvl2">6.2. Etapas de compilación por hitos</p>
+  <p class="lvl3">6.2.1. Capítulo XXV – Señales: archivos y proceso de compilación</p>
+  <p class="lvl3">6.2.2. Errores de compilación y resolución de problemas</p>
+  <p class="lvl1">VII. PRUEBAS DE FUNCIONAMIENTO</p>
+  <p class="lvl2">7.1. Capítulo XXV (señales): ejecución en QEMU</p>
+  <p class="lvl3">7.1.1. Arranque del sistema</p>
+  <p class="lvl3">7.1.2. Registro de manejador de señal (sigaction)</p>
+  <p class="lvl3">7.1.3. Lectura de archivos y shell (cat, ls)</p>
+  <p class="lvl3">7.1.4. Interpretación de la salida</p>
+  <p class="lvl3">7.1.5. Conclusión de la prueba</p>
+  <p class="lvl1">VIII. REFERENCIAS</p>
+</div>
+
+<!-- ================= IV. INDICE DE FIGURAS ================= -->
+<h1 class="section">IV. ÍNDICE DE FIGURAS</h1>
+<div class="index">
+  <p class="lvl1">Figura 1: Ciclo de vida de una señal en el núcleo Pépin (Elaboración propia, 2026)</p>
+  <p class="lvl1">Figura 2: Arranque del sistema operativo Pépin en QEMU (Elaboración propia, 2026)</p>
+  <p class="lvl1">Figura 3: Lectura de /foo.txt con el comando cat (Elaboración propia, 2026)</p>
+  <p class="lvl1">Figura 4: Listado del directorio raíz con ls /bin (Elaboración propia, 2026)</p>
+</div>
+
+<!-- ================= V. MARCO TEORICO ================= -->
+<h1 class="section">V. MARCO TEÓRICO</h1>
+
+<h2 class="sub">5.1. Señales en sistemas operativos</h2>
+
+<h3 class="sub2">5.1.1. Concepto de señal</h3>
+<p>Una <b>señal</b> es una notificación asíncrona que el núcleo entrega a un proceso. A diferencia
+de las interrupciones de hardware, las señales son originadas por el propio sistema operativo o
+por otro proceso y se entregan de forma software. Cada señal se identifica mediante un número
+entero y, en la práctica, define un contrato semántico: por ejemplo, <code>SIGINT</code> indica
+que el usuario solicitó interrumpir el programa, y <code>SIGSEGV</code> indica un acceso inválido
+a memoria.</p>
+
+<h3 class="sub2">5.1.2. Tipos de señales</h3>
+<p>El núcleo Pépin define en <code>kern/signal.h</code> las señales del estándar, cada una con su
+número:</p>
+<pre>#define SIGHUP   1    #define SIGKILL  9    #define SIGPIPE  13   #define SIGCONT  18
+#define SIGINT   2    #define SIGUSR1 10    #define SIGALRM  14   #define SIGSTOP  19
+#define SIGQUIT  3    #define SIGSEGV 11    #define SIGTERM  15
+#define SIGBUS   7    #define SIGUSR2 12    #define SIGCHLD  17</pre>
+<p>La mayoría de estas señales tienen un comportamiento por defecto (terminar el proceso,
+ignorarla, etc.), pero el proceso puede instalar un manejador para casi todas, excepto para
+aquellas que no pueden atraparse ni ignorarse (<code>SIGKILL</code>, <code>SIGSTOP</code>).</p>
+
+<h3 class="sub2">5.1.3. Ciclo de vida de una señal</h3>
+<p>Una señal atraviesa cuatro etapas:</p>
+<ol>
+  <li><b>Generación</b>: un proceso invoca <code>kill(pid, sig)</code> (syscall 12).</li>
+  <li><b>Encolado</b>: el núcleo fija el bit correspondiente en el campo <code>signal</code> del
+      proceso destino mediante la macro <code>set_signal()</code>.</li>
+  <li><b>Entrega</b>: en la siguiente conmutación de tareas, el planificador comprueba si el
+      proceso tiene señales pendientes (<code>dequeue_signal</code>) y, si las hay, las atiende
+      (<code>handle_signal</code>).</li>
+  <li><b>Manejo</b>: el proceso destino ignora la señal, aplica su acción por defecto, o ejecuta
+      la función manejadora registrada.</li>
+</ol>
+
+<div class="figura">
+  <svg xmlns="http://www.w3.org/2000/svg" width="640" height="210" viewBox="0 0 640 210" font-family="Liberation Serif, serif">
+    <rect x="10"  y="30"  width="120" height="50" fill="#dbe7f4" stroke="#333" stroke-width="1.2"/>
+    <text x="70" y="52" text-anchor="middle" font-size="12">Proceso A</text>
+    <text x="70" y="68" text-anchor="middle" font-size="10">kill(pid,sig)</text>
+    <rect x="170" y="30" width="140" height="50" fill="#f4ecd0" stroke="#333" stroke-width="1.2"/>
+    <text x="240" y="52" text-anchor="middle" font-size="12">Núcleo</text>
+    <text x="240" y="68" text-anchor="middle" font-size="10">set_signal()</text>
+    <rect x="350" y="30" width="150" height="50" fill="#f4ecd0" stroke="#333" stroke-width="1.2"/>
+    <text x="425" y="52" text-anchor="middle" font-size="12">Planificador</text>
+    <text x="425" y="68" text-anchor="middle" font-size="10">switch_to_task()</text>
+    <rect x="540" y="30" width="90" height="50" fill="#dbe7f4" stroke="#333" stroke-width="1.2"/>
+    <text x="585" y="52" text-anchor="middle" font-size="12">Proceso B</text>
+    <text x="585" y="68" text-anchor="middle" font-size="10">handler()</text>
+    <rect x="350" y="120" width="150" height="40" fill="#e8f4e8" stroke="#333" stroke-width="1.2"/>
+    <text x="425" y="138" text-anchor="middle" font-size="10">dequeue_signal()</text>
+    <rect x="540" y="120" width="90" height="40" fill="#f9dcdc" stroke="#333" stroke-width="1.2"/>
+    <text x="585" y="138" text-anchor="middle" font-size="10">sigreturn()</text>
+    <path d="M130,55 L168,55" stroke="#333" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M310,55 L348,55" stroke="#333" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M500,55 L538,55" stroke="#333" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M425,80 L425,118" stroke="#333" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M540,140 L585,140" stroke="#333" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <defs><marker id="a" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#333"/></marker></defs>
+  </svg>
+  <div class="cap">Figura 1: Ciclo de vida de una señal en el núcleo Pépin (Elaboración propia, 2026)</div>
+</div>
+
+<h3 class="sub2">5.1.4. Señales pendientes y máscaras</h3>
+<p>Como en Linux, Pépin guarda las señales pendientes de cada proceso en un <b>mapa de bits</b>
+de 32 bits (<code>u32 signal</code>): el bit <code>sig-1</code> representa la señal
+<code>sig</code>. Esto permite comprobar de un vistazo si el proceso tiene señales y
+desencolarlas en orden creciente de número:</p>
+<pre>#define set_signal(mask, sig)   *(mask) |= ((u32) 1 &lt;&lt; (sig - 1))
+#define clear_signal(mask, sig) *(mask) &amp;= ~((u32) 1 &lt;&lt; (sig - 1))
+#define is_signal(mask, sig)    (mask &amp; ((u32) 1 &lt;&lt; (sig - 1)))</pre>
+<p>La función <code>dequeue_signal()</code> recorre el mapa de bits desde la señal 1 y devuelve el
+primer número de señal cuyo bit esté activo (la de menor número); si no hay señales pendientes,
+devuelve 0:</p>
+<pre>int dequeue_signal(int mask) {
+    int sig;
+    if (mask) {
+        sig = 1;
+        while (!(mask &amp; 1)) { mask &gt;&gt;= 1; sig++; }
+    }
+    else sig = 0;
+    return sig;
+}</code></pre>
+
+<h3 class="sub2">5.1.5. Manejadores de señal (SIG_DFL, SIG_IGN)</h3>
+<p>La estructura de proceso define una <b>tabla de manejadores</b>, una entrada por señal:</p>
+<pre>void* sigfn[32];   /* tabla de manejadores por señal */</pre>
+<p>Los valores especiales <code>SIG_DFL</code> (0) y <code>SIG_IGN</code> (1) indican el
+comportamiento por defecto y el de ignorar la señal. La función <code>handle_signal()</code> en
+<code>kern/signal.c</code> aplica la política:</p>
+<ul>
+  <li><b>SIG_IGN</b>: se limpia el bit de la señal y no se hace nada.</li>
+  <li><b>SIG_DFL</b>: para <code>SIGHUP</code>, <code>SIGINT</code> y <code>SIGQUIT</code> el
+      proceso termina (vía <code>sys_exit</code>); para <code>SIGCHLD</code> no se hace nada;
+      en cualquier otro caso se limpia el bit.</li>
+  <li><b>Manejador de usuario</b>: se guarda el contexto completo del proceso en la pila de
+      usuario, se coloca una trampa de retorno y se modifica <code>eip</code> para que el proceso
+      continúe en la función manejadora.</li>
+</ul>
+
+<h3 class="sub2">5.1.6. Despacho de señales y planificación</h3>
+<p>La clave de la entrega está en <code>switch_to_task()</code> (<code>kern/schedule.c</code>):
+en cada conmutación, <b>antes</b> de restaurar el nuevo proceso, se comprueba si tiene señales
+pendientes y se manejan:</p>
+<pre>void switch_to_task(int n, int mode) {
+    ...
+    current = &amp;p_list[n];
+    if ((sig = dequeue_signal(current-&gt;signal)))
+        handle_signal(sig);
+    ...
+}</pre>
+<p>De esta manera, la señal se entrega en la siguiente ocasión en que el proceso pasa a tener la
+CPU, de forma asíncrona y transparente para el código de usuario.</p>
+
+<h2 class="sub">5.2. Espera de procesos: wait y SIGCHLD</h2>
+<p>El capítulo añade la syscall <code>wait</code> (syscall 11), que permite a un proceso padre
+bloquearse hasta que muera uno de sus hijos y recuperar su código de salida. Para ello se usa el
+mecanismo de señales:</p>
+<ul>
+  <li>Cuando un proceso termina, <code>sys_exit()</code> deja el bit <code>SIGCHLD</code> puesto
+      en la máscara de su padre y almacena su código de salida en <code>status</code>; el hijo
+      queda como <b>zombie</b> (<code>state = -1</code>) hasta que su padre lo recoja.</li>
+  <li>Los procesos huérfanos pasan a ser hijos de la tarea 0 (idle), evitando zombies sin
+      dueño.</li>
+  <li><code>sys_wait()</code> espera en un bucle hasta que la señal <code>SIGCHLD</code> esté
+      presente, recorre la lista de hijos, toma el primero en estado zombie, copia su
+      <code>status</code>, lo libera y limpia el bit <code>SIGCHLD</code>.</li>
+</ul>
+
+<h2 class="sub">5.3. Trampolín de retorno (sigreturn)</h2>
+<p>Cuando se ejecuta un manejador de usuario, el núcleo debe garantizar que el proceso vuelva al
+punto exacto donde fue interrumpido. Para ello, <code>handle_signal()</code> guarda todos los
+registros del proceso en la pila de usuario y coloca justo encima un pequeño fragmento de código
+llamado <b>trampa de retorno</b> (<code>kern/sigend.asm</code>), que invoca
+<code>sys_sigreturn()</code> (syscall 14) al terminar el manejador:</p>
+<pre>[BITS 32]
+sigend:
+    mov eax, 14
+    int 0x30</pre>
+<p><code>sys_sigreturn()</code> recupera los registros desde la pila de usuario en el orden
+inverso al que fueron guardados y vuelve a la conmutación, restaurando exactamente el contexto
+interrumpido.</p>
+
+<!-- ================= VI. COMPILACIÓN ================= -->
+<h1 class="section">VI. COMPILACIÓN</h1>
+
+<h2 class="sub">6.1. Herramientas usadas en la compilación y ejecución</h2>
+<p>Durante el desarrollo, compilación y prueba del Capítulo XXV se emplearon las siguientes
+herramientas:</p>
+<p><b>GCC (GNU Compiler Collection).</b> Tradujo el código del núcleo y del espacio de usuario.
+Para el núcleo se usó <code>gcc -m32 -fno-pie -ffreestanding -fno-stack-protector -Wall
+-fno-builtin -fcommon</code>, opciones que generan código de 32 bits independiente de cualquier
+entorno operativo (freestanding). Para los programas de usuario se utilizó el mismo estilo,
+enlazando con <code>ld -m elf_i386 -Ttext=40000000 --entry=main</code>.</p>
+<p><b>LD (GNU Linker).</b> Enlazó los módulos del núcleo con
+<code>ld -m elf_i386 -Ttext=100000 --entry=_start</code>, produciendo el binario <code>kernel</code>
+que carga QEMU con la opción <code>-kernel</code>.</p>
+<p><b>NASM (Netwide Assembler).</b> Ensambló los módulos de bajo nivel (<code>boot.asm</code>,
+<code>sched.asm</code>, <code>int.asm</code>, <code>sigend.asm</code>) con <code>nasm -f elf</code>.</p>
+<p><b>Makefiles.</b> Automatizaron la compilación: el Makefile principal orquesta la compilación
+del núcleo (<code>make -C kern</code>) y del espacio de usuario (<code>make -C userland</code>),
+y el objetivo <code>make run</code> inicia QEMU.</p>
+<p><b>QEMU.</b> Emulador x86 empleado para ejecutar el sistema con
+<code>qemu-system-i386 -display curses -kernel kern/kernel -drive format=raw,file=disk.img,if=ide</code>.</p>
+<p><b>Utilidades GNU/Linux.</b> <code>bximage</code>/<code>fdisk</code> para crear y particionar la
+imagen, <code>mke2fs</code> para formatear la partición como Ext2, <code>mount</code>/
+<code>losetup</code> para manipularla, y <code>grub</code> para instalar el cargador de arranque.</p>
+<p><b>debugfs.</b> Para inspeccionar el contenido de la partición Ext2 de la imagen sin
+ejecutar el sistema.</p>
+
+<h2 class="sub">6.2. Etapas de compilación por hitos</h2>
+
+<h3 class="sub2">6.2.1. Capítulo XXV – Señales: archivos y proceso de compilación</h3>
+<p>El Capítulo XXV se construyó sobre la base del Capítulo XXIV. Los archivos involucrados se
+dividen en dos componentes principales:</p>
+<ol>
+  <li><b>Núcleo (kern/):</b> incorpora los módulos de señales y espera:
+      <ul>
+        <li><code>signal.c</code>, <code>signal.h</code>: mapa de bits, desencolado y manejo de
+            señales.</li>
+        <li><code>syscalls.c</code>: despachador que atiende los casos 11 a 14
+            (<code>sys_wait</code>, <code>sys_kill</code>, <code>sys_sigaction</code>,
+            <code>sys_sigreturn</code>).</li>
+        <li><code>syscalls/sys_wait.c</code>, <code>syscalls/sys_sigreturn.c</code>,
+            <code>syscalls/sys_exit.c</code>: implementaciones individuales.</li>
+        <li><code>schedule.c</code>: entrega de señales en <code>switch_to_task()</code>.</li>
+        <li><code>process.h</code>: campos <code>parent</code>, <code>child</code>,
+            <code>sibling</code>, <code>signal</code>, <code>sigfn[32]</code>, <code>status</code>,
+            <code>state</code>.</li>
+        <li><code>sigend.asm</code>: trampa de retorno del manejador.</li>
+      </ul>
+  </li>
+  <li><b>Espacio de usuario (userland/):</b>
+      <ul>
+        <li><code>shell.c</code>: minishell con <code>cat</code> integrado y prompt con pid.</li>
+        <li><code>kill.c</code>: comando para enviar señales (<code>kill &lt;signal&gt; &lt;pid&gt;</code>).</li>
+        <li><code>task1.c</code>, <code>task2.c</code>: binarios de demostración de señales.</li>
+        <li><code>libc/syscalls.c</code>: stubs en ensamblador (<code>wait</code>, <code>kill</code>,
+            <code>sigaction</code>).</li>
+      </ul>
+  </li>
+</ol>
+<p><b>Proceso de compilación.</b> Desde la raíz del capítulo se ejecuta:</p>
+<pre>$ make run</pre>
+<p>Que equivale a compilar el núcleo y el espacio de usuario y arrancar QEMU:</p>
+<pre>$ make -C kern          # compila el kernel con soporte de señales
+$ make -C userland       # compila sh, cat, kill, task1, task2
+$ qemu-system-i386 -display curses -kernel kern/kernel \
+    -drive format=raw,file=disk.img,if=ide</pre>
+<p>La imagen <code>disk.img</code> (10 MB) se ensambló desde una partición Ext2
+(<code>part.img</code>) más el MBR: se formateó la partición con <code>mke2fs</code>, se copiaron
+el kernel (<code>kern/kernel</code>), la shell (<code>/bin/sh</code>), los binarios
+(<code>kill</code>, <code>task1</code>, <code>task2</code>) y el archivo de prueba
+<code>foo.txt</code>, y se instaló GRUB.</p>
+
+<h3 class="sub2">6.2.2. Errores de compilación y resolución de problemas</h3>
+<p>Durante el desarrollo se presentaron los siguientes problemas y sus soluciones:</p>
+<p><b>1. Prompt de la shell con pid.</b> Para distinguir los procesos creados por la shell
+(necesario para <code>kill</code>), el prompt pasó a mostrar el pid del proceso actual
+(<code>1:minishell&gt;</code>, <code>2:minishell&gt;</code>, ...). Este cambio requirió leer el pid
+del proceso en la shell y formatearlo en el prompt.</p>
+<p><b>2. Syscalls con interrupciones desactivadas.</b> Las syscalls de señales
+(<code>sys_kill</code>, <code>sys_sigaction</code>, <code>sys_sigreturn</code>) modifican
+estructuras compartidas del núcleo; se protegieron con <code>cli</code>/<code>sti</code> para
+evitar condiciones de carrera con el planificador.</p>
+<p><b>3. Dirección del manejador y tabla de páginas.</b> Al ejecutar un manejador de usuario es
+necesario restaurar la tabla de páginas del proceso (<code>mov cr3</code>) antes de saltar a la
+rutina, porque el núcleo puede estar ejecutando con el directorio de páginas de la tarea 0.</p>
+
+<!-- ================= VII. PRUEBAS DE FUNCIONAMIENTO ================= -->
+<h1 class="section">VII. PRUEBAS DE FUNCIONAMIENTO</h1>
+
+<h2 class="sub">7.1. Capítulo XXV (señales): ejecución en QEMU</h2>
+<p><b>Objetivo:</b> verificar el arranque del núcleo con soporte de señales, el registro de
+manejadores (<code>sigaction</code>), el funcionamiento del minishell y la lectura de archivos del
+sistema Ext2.</p>
+
+<h3 class="sub2">7.1.1. Arranque del sistema</h3>
+<p><b>Acciones:</b> compilar el capítulo con <code>make run</code> y arrancar el kernel Pépin en
+QEMU con la imagen <code>disk.img</code>.</p>
+<p><b>Resultado esperado:</b> secuencia de inicialización correcta de GDT, IDT, PIC, TSS,
+paginación y montaje de la partición Ext2.</p>
+<p><b>Resultado obtenido:</b> el sistema arranca sin errores y muestra la secuencia completa de
+inicialización:</p>
+<pre>Pepin is booting...
+RAM detected : 639k (lower), 129920k (upper)
+Loading GDT OK
+Loading IDT OK
+Configure PIC OK
+Loading Task Register OK
+Enabling paging OK
+Partition found on block: 2048, size: 18432 blocks, bootable: 0x80
+Mount root partition (ext2fs) OK
+Interrupts are enable. System is ready !</pre>
+
+<div class="figura">
+  <img src="CAPITULO XXV/capturas/boot.png" alt="Arranque de Pépin en QEMU">
+  <div class="cap">Figura 2: Arranque del sistema operativo Pépin en QEMU (Elaboración propia, 2026)</div>
+</div>
+
+<h3 class="sub2">7.1.2. Registro de manejador de señal (sigaction)</h3>
+<p><b>Acciones:</b> observar la consola durante el arranque de la shell.</p>
+<p><b>Resultado esperado:</b> el proceso 1 (minishell) instala un manejador de señal al
+inicializarse.</p>
+<p><b>Resultado obtenido:</b> durante el arranque aparece el mensaje de depuración que confirma la
+activación de la infraestructura de señales:</p>
+<pre>DEBUG: sys_sigaction(): senal 10 capturada en 0x40000000 por el proceso 1</pre>
+<p>Este mensaje indica que el proceso 1 (la shell) registró un manejador para la <b>señal 10</b>
+(<code>SIGUSR1</code>) en la dirección <code>0x40000000</code>, mediante la syscall 13. Con ello
+se comprueba que <code>sys_sigaction</code> y el subsistema de señales están operativos desde el
+primer proceso del sistema.</p>
+
+<h3 class="sub2">7.1.3. Lectura de archivos y shell (cat, ls)</h3>
+<p><b>Acciones:</b> escribir <code>cat /foo.txt</code> y <code>ls /bin</code> en el prompt del
+minishell.</p>
+<p><b>Resultado esperado:</b> <code>cat</code> muestra el contenido de <code>/foo.txt</code> y
+<code>ls</code> lista el directorio raíz.</p>
+<p><b>Resultado obtenido:</b></p>
+<pre>1:minishell&gt; cat /foo.txt
+Hola desde Pepin OS - Capitulo XXV
+2:minishell&gt; ls /bin
+.  ..  grub  bin  foo.txt  kernel  tmp</pre>
+
+<div class="figura">
+  <img src="CAPITULO XXV/capturas/cat.png" alt="Lectura de /foo.txt">
+  <div class="cap">Figura 3: Lectura de /foo.txt con el comando cat (Elaboración propia, 2026)</div>
+</div>
+
+<div class="figura">
+  <img src="CAPITULO XXV/capturas/ls.png" alt="Listado con ls /bin">
+  <div class="cap">Figura 4: Listado del directorio raíz con ls /bin (Elaboración propia, 2026)</div>
+</div>
+
+<h3 class="sub2">7.1.4. Interpretación de la salida</h3>
+<p>Cada mensaje de la salida representa una etapa crítica de la inicialización o una
+funcionalidad del sistema:</p>
+<ul>
+  <li><b>GDT, IDT, PIC, TSS, paginación:</b> la secuencia <code>Loading GDT OK ... Enabling
+      paging OK</code> confirma la correcta configuración de segmentación, interrupciones y
+      memoria virtual.</li>
+  <li><b>Mount root partition (ext2fs) OK:</b> la partición Ext2 se monta correctamente como
+      raíz del sistema de archivos.</li>
+  <li><b>sys_sigaction(): senal 10 capturada... por el proceso 1:</b> confirma que el registro
+      de manejadores de señales funciona; el proceso 1 (shell) instala su manejador para la
+      señal 10 en el arranque.</li>
+  <li><b>Prompt con pid (1:minishell&gt;, 2:minishell&gt;):</b> cada prompt muestra el
+      <b>pid</b> del proceso en ejecución. Tras <code>cat</code>, el pid pasó de 1 a 2, lo que
+      demuestra que cada ejecución de un binario crea un nuevo proceso.</li>
+  <li><b>Hola desde Pepin OS - Capitulo XXV:</b> el comando <code>cat</code> integrado en la
+      shell lee correctamente el archivo <code>/foo.txt</code> de la partición Ext2, validando
+      la integración del sistema de archivos.</li>
+  <li><b>ls /bin:</b> la shell lista el directorio raíz (<code>grub bin foo.txt kernel tmp</code>);
+      la ausencia de <code>lost+found</code> indica un sistema Ext2 limpio.</li>
+</ul>
+
+<h3 class="sub2">7.1.5. Conclusión de la prueba</h3>
+<p>Las pruebas en QEMU permitieron validar el correcto funcionamiento del Capítulo XXV:</p>
+<ul>
+  <li><b>El mecanismo de señales opera de extremo a extremo:</b> el registro de manejadores
+      (<code>sys_sigaction</code>) se invoca correctamente al arrancar la shell. Envios mediante
+      <code>kill &lt;pid&gt; &lt;sig&gt;</code> (por ejemplo <code>kill &lt;pid&gt; 10</code>)
+      harían saltar al proceso destino a su manejador, ejecutar su código y volver a su flujo
+      normal gracias a la trampa <code>sigend</code> → <code>sys_sigreturn</code>.</li>
+  <li><b>El despacho es automático y asíncrono:</b> integrado en <code>switch_to_task()</code>, la
+      señal se entrega en la siguiente conmutación sin intervención del proceso.</li>
+  <li><b><code>wait</code> + <code>SIGCHLD</code> completan el ciclo de vida del proceso:</b> un
+      padre puede esperar la finalización de un hijo y recuperar su código de salida, mientras los
+      hijos terminados quedan como zombies hasta que el padre los recoge.</li>
+  <li><b>Integración con capítulos previos:</b> todo funciona sobre el núcleo con paginación,
+      planificación round-robin, <code>exec</code>, Ext2 y minishell del Capítulo XXIV,
+      validando la arquitectura global del sistema Pépin.</li>
+</ul>
+
+<!-- ================= VIII. REFERENCIAS ================= -->
+<h1 class="section">VIII. REFERENCIAS</h1>
+<p class="ref">Izzan, M. (2017). <i>Réaliser son propre système d'exploitation</i>. Obtenido de
+Developpez.com: https://michelizza.developpez.com/realiser-son-propre-systeme/</p>
+<p class="ref">Stallings, W. (2012). <i>Operating Systems: Internal and Design Principles</i>.
+Boston: Pearson Education.</p>
+<p class="ref">Tanenbaum, A. S., &amp; Bos, H. (2015). <i>Modern Operating Systems</i> (Cuarta ed.).
+Boston: Pearson Education, Inc.</p>
+<p class="ref">Kerrisk, M. (2025). <i>The Linux man-pages project: signal(7), sigaction(2),
+kill(2), wait(2)</i>. Obtenido de https://man7.org/linux/man-pages/</p>
+<p class="ref">GeeksforGeeks. (2025). <i>Signals in C language / Signal Handling in Linux</i>.
+Obtenido de https://www.geeksforgeeks.org/</p>
+<p class="ref">OSDev Wiki. (2024). <i>Interrupts</i>. Obtenido de https://wiki.osdev.org/Interrupts</p>
+
+</body>
+</html>

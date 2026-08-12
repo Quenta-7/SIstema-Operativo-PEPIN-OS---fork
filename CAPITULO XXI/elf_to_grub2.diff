@@ -1,0 +1,291 @@
+diff -u -r -N ELF/kern/elf.c Grub2/kern/elf.c
+--- ELF/kern/elf.c	2008-12-08 16:23:46.000000000 +0100
++++ Grub2/kern/elf.c	2008-12-08 16:24:17.000000000 +0100
+@@ -20,7 +20,7 @@
+ 		return 0;
+ }
+ 
+-u32 load_elf(char *file, struct page_directory * pd, struct page_list * mmap)
++u32 load_elf(char *file, struct page_directory * pd, struct page_list * pglist)
+ {
+ 	char *p;
+ 	u32 v_begin, v_end, v_addr;
+@@ -59,16 +59,16 @@
+ 				}
+ 
+ 				if (get_p_addr((char *) v_addr) == 0) {
+-					if (mmap->page) {
+-						mmap->next = (struct page_list *) kmalloc(sizeof (struct page_list));
+-						mmap->next->next = 0;
+-						mmap->next->prev = mmap;
+-						mmap = mmap->next;
++					if (pglist->page) {
++						pglist->next = (struct page_list *) kmalloc(sizeof (struct page_list));
++						pglist->next->next = 0;
++						pglist->next->prev = pglist;
++						pglist = pglist->next;
+ 					}
+-					mmap->page = (struct page *) kmalloc(sizeof(struct page));
+-					mmap->page->p_addr = get_page_frame();
+-					mmap->page->v_addr = (char *) (v_addr & 0xFFFFF000);
+-					pd_add_page((char *) (v_addr & 0xFFFFF000), mmap->page->p_addr, PG_USER, pd);
++					pglist->page = (struct page *) kmalloc(sizeof(struct page));
++					pglist->page->p_addr = get_page_frame();
++					pglist->page->v_addr = (char *) (v_addr & 0xFFFFF000);
++					pd_add_page(pglist->page->v_addr, pglist->page->p_addr, PG_USER, pd);
+ 				}
+ 			}
+ 
+diff -u -r -N ELF/kern/ext2.c Grub2/kern/ext2.c
+--- ELF/kern/ext2.c	2008-12-01 16:46:07.000000000 +0100
++++ Grub2/kern/ext2.c	2008-12-01 16:47:10.000000000 +0100
+@@ -3,12 +3,11 @@
+ #include "kmalloc.h"
+ #include "lib.h"
+ 
+-
+ /*
+  * Initialise la structure decrivant le disque logique.
+  * Offset correspond au debut de la partition.
+  */
+-struct disk *ext2_get_disk_info(int device)
++struct disk *ext2_get_disk_info(int device, struct partition *part)
+ {
+ 	int i, j;
+ 	struct disk *hd;
+@@ -16,7 +15,8 @@
+ 	hd = (struct disk *) kmalloc(sizeof(struct disk));
+ 
+ 	hd->device = device;
+-	hd->sb = ext2_read_sb(device);
++	hd->part = part;
++	hd->sb = ext2_read_sb(hd, part->s_lba * 512);
+ 	hd->blocksize = 1024 << hd->sb->s_log_block_size;
+ 
+ 	i = (hd->sb->s_blocks_count / hd->sb->s_blocks_per_group) +
+@@ -25,22 +25,22 @@
+ 	    ((hd->sb->s_inodes_count % hd->sb->s_inodes_per_group) ? 1 : 0);
+ 	hd->groups = (i > j) ? i : j;
+ 
+-	hd->gd = ext2_read_gd(hd);
++	hd->gd = ext2_read_gd(hd, part->s_lba * 512);
+ 
+ 	return hd;
+ }
+ 
+-struct ext2_super_block *ext2_read_sb(int device)
++struct ext2_super_block *ext2_read_sb(struct disk *hd, int s_part)
+ {
+ 	struct ext2_super_block *sb;
+ 
+ 	sb = (struct ext2_super_block *) kmalloc(sizeof(struct ext2_super_block));
+-	disk_read(device, 1024, (char *) sb, sizeof(struct ext2_super_block));
++	disk_read(hd->device, s_part + 1024, (char *) sb, sizeof(struct ext2_super_block));
+ 
+ 	return sb;
+ }
+ 
+-struct ext2_group_desc *ext2_read_gd(struct disk *hd)
++struct ext2_group_desc *ext2_read_gd(struct disk *hd, int s_part)
+ {
+ 	struct ext2_group_desc *gd;
+ 	int offset, gd_size;
+@@ -54,12 +54,12 @@
+ 	/* creation du tableau de descripteurs */
+ 	gd = (struct ext2_group_desc *) kmalloc(gd_size);
+ 
+-	disk_read(hd->device, offset, (char *) gd, gd_size);
++	disk_read(hd->device, s_part + offset, (char *) gd, gd_size);
+ 
+ 	return gd;
+ }
+ 
+-/* Retourne la structure d'inode a partir de son numero */
++/* retourne la structure d'inode a partir de son numero */
+ struct ext2_inode *ext2_read_inode(struct disk *hd, int i_num)
+ {
+ 	int gr_num, index, offset;
+@@ -74,11 +74,10 @@
+ 	index = (i_num - 1) % hd->sb->s_inodes_per_group;
+ 
+ 	/* offset de l'inode sur le disk */
+-	offset =
+-	    hd->gd[gr_num].bg_inode_table * hd->blocksize + index * hd->sb->s_inode_size;
++	offset = hd->gd[gr_num].bg_inode_table * hd->blocksize + index * hd->sb->s_inode_size;
+ 
+ 	/* lecture */
+-	disk_read(hd->device, offset, (char *) inode, hd->sb->s_inode_size);
++	disk_read(hd->device, (hd->part->s_lba * 512) + offset, (char *) inode, hd->sb->s_inode_size);
+ 
+ 	return inode;
+ }
+@@ -102,7 +101,7 @@
+ 
+ 	/* direct block number */
+ 	for (i = 0; i < 12 && inode->i_block[i]; i++) {
+-		disk_read(hd->device, inode->i_block[i] * hd->blocksize, buf, hd->blocksize);
++		disk_read(hd->device, (hd->part->s_lba * 512) + inode->i_block[i] * hd->blocksize, buf, hd->blocksize);
+ 
+ 		n = ((size > hd->blocksize) ? hd->blocksize : size);
+ 		memcpy(mmap_head, buf, n);
+@@ -112,10 +111,10 @@
+ 
+ 	/* indirect block number */
+ 	if (inode->i_block[12]) {
+-		disk_read(hd->device, inode->i_block[12] * hd->blocksize, (char *) p, hd->blocksize);
++		disk_read(hd->device, (hd->part->s_lba * 512) + inode->i_block[12] * hd->blocksize, (char *) p, hd->blocksize);
+ 
+ 		for (i = 0; i < hd->blocksize / 4 && p[i]; i++) {
+-			disk_read(hd->device, p[i] * hd->blocksize, buf, hd->blocksize);
++			disk_read(hd->device, (hd->part->s_lba * 512) + p[i] * hd->blocksize, buf, hd->blocksize);
+ 
+ 			n = ((size > hd->blocksize) ? hd->blocksize : size);
+ 			memcpy(mmap_head, buf, n);
+@@ -126,15 +125,15 @@
+ 
+ 	/* bi-indirect block number */
+ 	if (inode->i_block[13]) {
+-		disk_read(hd->device, inode->i_block[13] * hd->blocksize, (char *) p, hd->blocksize);
++		disk_read(hd->device, (hd->part->s_lba * 512) + inode->i_block[13] * hd->blocksize, (char *) p, hd->blocksize);
+ 
+ 		for (i = 0; i < hd->blocksize / 4 && p[i]; i++) {
+-			disk_read(hd->device, p[i] * hd->blocksize, (char *) pp, hd->blocksize);
++			disk_read(hd->device, (hd->part->s_lba * 512) + p[i] * hd->blocksize, (char *) pp, hd->blocksize);
+ 
+ 			for (j = 0; j < hd->blocksize / 4 && pp[j]; j++) {
+-				disk_read(hd->device, pp[j] * hd->blocksize, buf, hd->blocksize);
++				disk_read(hd->device, (hd->part->s_lba * 512) + pp[j] * hd->blocksize, buf, hd->blocksize);
+ 
+-				n = ((size > hd->blocksize) ? hd-> blocksize : size);
++				n = ((size > hd-> blocksize) ? hd->blocksize : size);
+ 				memcpy(mmap_head, buf, n);
+ 				mmap_head += n;
+ 				size -= n;
+@@ -144,16 +143,16 @@
+ 
+ 	/* tri-indirect block number */
+ 	if (inode->i_block[14]) {
+-		disk_read(hd->device, inode->i_block[14] * hd->blocksize, (char *) p, hd->blocksize);
++		disk_read(hd->device, (hd->part->s_lba * 512) + inode->i_block[14] * hd->blocksize, (char *) p, hd->blocksize);
+ 
+ 		for (i = 0; i < hd->blocksize / 4 && p[i]; i++) {
+-			disk_read(hd->device, p[i] * hd->blocksize, (char *) pp, hd->blocksize);
++			disk_read(hd->device, (hd->part->s_lba * 512) + p[i] * hd->blocksize, (char *) pp, hd->blocksize);
+ 
+ 			for (j = 0; j < hd->blocksize / 4 && pp[j]; j++) {
+-				disk_read(hd->device, pp[j] * hd->blocksize, (char *) ppp, hd->blocksize);
++				disk_read(hd->device, (hd->part->s_lba * 512) + pp[j] * hd->blocksize, (char *) ppp, hd->blocksize);
+ 
+ 				for (k = 0; k < hd->blocksize / 4 && ppp[k]; k++) {
+-					disk_read(hd->device, ppp[k] * hd->blocksize, buf, hd->blocksize);
++					disk_read(hd->device, (hd->part->s_lba * 512) + ppp[k] * hd->blocksize, buf, hd->blocksize);
+ 
+ 					n = ((size > hd->blocksize) ? hd->blocksize : size);
+ 					memcpy(mmap_head, buf, n);
+diff -u -r -N ELF/kern/ext2.h Grub2/kern/ext2.h
+--- ELF/kern/ext2.h	2008-10-23 15:13:41.000000000 +0200
++++ Grub2/kern/ext2.h	2008-10-23 16:09:19.000000000 +0200
+@@ -42,8 +42,22 @@
+ 	u8 s_padding[820];
+ } __attribute__ ((packed));
+ 
++struct partition {
++	u8 bootable;		/* 0 = no, 0x80 = bootable */
++	u8 s_head;		/* Starting head */
++	u16 s_sector:6;		/* Starting sector */
++	u16 s_cyl:10;		/* Starting cylinder */
++	u8 id;			/* System ID */
++	u8 e_head;		/* Ending Head */
++	u16 e_sector:6;		/* Ending Sector */
++	u16 e_cyl:10;		/* Ending Cylinder */
++	u32 s_lba;		/* Starting LBA value */
++	u32 size;		/* Total Sectors in partition */
++} __attribute__ ((packed));
++
+ struct disk {
+ 	int device;
++	struct partition *part;
+ 	struct ext2_super_block *sb;
+ 	u32 blocksize;
+ 	u16 groups;		/* Total number of groups */
+@@ -131,11 +145,13 @@
+ #define	EXT2_S_IWOTH	0x0002	/* write */
+ #define	EXT2_S_IXOTH	0x0001	/* execute */
+ 
++#define EXT2_INUM_ROOT	2
++
+ #endif				/* __EXT2__ */
+ 
+-struct disk *ext2_get_disk_info(int);
+-struct ext2_super_block *ext2_read_sb(int);
+-struct ext2_group_desc *ext2_read_gd(struct disk *);
++struct disk *ext2_get_disk_info(int, struct partition *);
++struct ext2_super_block *ext2_read_sb(struct disk *, int);
++struct ext2_group_desc *ext2_read_gd(struct disk *, int);
+ 
+ struct ext2_inode *ext2_read_inode(struct disk *, int);
+ char *ext2_read_file(struct disk *, struct ext2_inode *);
+diff -u -r -N ELF/kern/kernel.c Grub2/kern/kernel.c
+--- ELF/kern/kernel.c	2008-12-08 14:46:52.000000000 +0100
++++ Grub2/kern/kernel.c	2008-12-08 14:47:37.000000000 +0100
+@@ -22,8 +22,6 @@
+ 
+ void kmain(struct multiboot_info *mbi)
+ {
+-	int i, j;
+-
+ 	printk("Pepin is booting...\n");
+ 	printk("RAM detected : %uk (lower), %uk (upper)\n", mbi->low_mem, mbi->high_mem);
+ 
+@@ -54,14 +52,24 @@
+ 	ok_msg();
+ 
+ 	{
++		int i, j;
++		struct partition *p1;
+ 		struct disk *hd;
+ 		struct ext2_inode *inode;
+ 
++		/* 
++		 * Lecture des informations relatives a la premiere partition
++		 */
++		p1 = (struct partition *) kmalloc(sizeof(struct partition));
++		disk_read(0, 0x01BE, (char *) p1, 16);
++		printk("Partition found: bootable: %x, block start: %d, block size: %d\n",
++		     p1->bootable, p1->s_lba, p1->size);
++
+ 		/*
+ 		 * On alloue une structure pour stocker les informations
+-		 * relative au filesysteme
++		 * relative au filesystem
+ 		 */
+-		hd = ext2_get_disk_info(0);
++		hd = ext2_get_disk_info(0, p1);
+ 
+ 		/* Initialise le thread kernel */
+ 		current = &p_list[0];
+@@ -70,12 +78,12 @@
+ 		current->regs.cr3 = (u32) pd0;
+ 
+ 		/* Lecture et chargement des fichiers executables correspondant
+- 	         * aux inodes 13 et 14 
++ 	         * aux inodes 17 et 18 
+ 		 */
+-		inode = ext2_read_inode(hd, 13);
++		inode = ext2_read_inode(hd, 17);
+ 		load_task(hd, inode);
+ 
+-		inode = ext2_read_inode(hd, 14);
++		inode = ext2_read_inode(hd, 18);
+ 		load_task(hd, inode);
+ 
+ 		kattr = 0x47;
+@@ -87,7 +95,7 @@
+ 
+ 		j = 0;
+ 		while (1) {
+-			printk("Kernel: %d process running\n", n_proc);
++			printk("kernel is running !\n");
+ 			for (i = 0; i < 10000000; i++);
+ 		}
+ 	}

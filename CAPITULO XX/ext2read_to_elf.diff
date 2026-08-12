@@ -1,0 +1,596 @@
+diff -u -r -N Ext2Read/kern/elf.c ELF/kern/elf.c
+--- Ext2Read/kern/elf.c	1970-01-01 01:00:00.000000000 +0100
++++ ELF/kern/elf.c	2008-12-08 16:23:46.000000000 +0100
+@@ -0,0 +1,84 @@
++#include "elf.h"
++#include "ext2.h"
++#include "mm.h"
++#include "lib.h"
++#include "kmalloc.h"
++
++/* 
++ * Teste si le fichier dont l'adresse est passee en argument
++ * est au format ELF
++ */
++int is_elf(char *file)
++{
++	Elf32_Ehdr *hdr;
++
++	hdr = (Elf32_Ehdr *) file;
++	if (hdr->e_ident[0] == 0x7f && hdr->e_ident[1] == 'E'
++	    && hdr->e_ident[2] == 'L' && hdr->e_ident[3] == 'F')
++		return 1;
++	else
++		return 0;
++}
++
++u32 load_elf(char *file, struct page_directory * pd, struct page_list * mmap)
++{
++	char *p;
++	u32 v_begin, v_end, v_addr;
++	Elf32_Ehdr *hdr;
++	Elf32_Phdr *p_entry;
++	int i, pe;
++
++	hdr = (Elf32_Ehdr *) file;
++	p_entry = (Elf32_Phdr *) (file + hdr->e_phoff);	/* Program header table offset */
++
++	if (!is_elf(file)) {
++		printk("INFO: load_elf(): file not in ELF format !\n");
++		return 0;
++	}
++
++	for (pe = 0; pe < hdr->e_phnum; pe++, p_entry++) {	/* Read each entry */
++
++		if (p_entry->p_type == PT_LOAD) {
++			v_begin = p_entry->p_vaddr;
++			v_end = p_entry->p_vaddr + p_entry->p_memsz;
++
++			/* 
++			 * Allocation memoire mappee sur l'espace d'adressage
++			 * utilisateur 
++			 */
++			for (v_addr = v_begin; v_addr < v_end; v_addr += PAGESIZE) {
++
++				if (v_addr < USER_OFFSET) {
++					printk ("File can't load exec below %p\n", USER_OFFSET);
++					return 0;
++				}
++
++				if (v_addr > USER_STACK) {
++					printk ("File can't load exec above %p\n", USER_STACK);
++					return 0;
++				}
++
++				if (get_p_addr((char *) v_addr) == 0) {
++					if (mmap->page) {
++						mmap->next = (struct page_list *) kmalloc(sizeof (struct page_list));
++						mmap->next->next = 0;
++						mmap->next->prev = mmap;
++						mmap = mmap->next;
++					}
++					mmap->page = (struct page *) kmalloc(sizeof(struct page));
++					mmap->page->p_addr = get_page_frame();
++					mmap->page->v_addr = (char *) (v_addr & 0xFFFFF000);
++					pd_add_page((char *) (v_addr & 0xFFFFF000), mmap->page->p_addr, PG_USER, pd);
++				}
++			}
++
++			memcpy((char *) v_begin, (char *) (file + p_entry->p_offset), p_entry->p_filesz);
++			if (p_entry->p_memsz > p_entry->p_filesz)
++				for (i = p_entry->p_filesz, p = (char *) p_entry->p_vaddr; i < p_entry->p_memsz; i++)
++					p[i] = 0;
++		}
++	}
++
++	/* Return program entry point */
++	return hdr->e_entry;
++}
+diff -u -r -N Ext2Read/kern/elf.h ELF/kern/elf.h
+--- Ext2Read/kern/elf.h	1970-01-01 01:00:00.000000000 +0100
++++ ELF/kern/elf.h	2008-10-14 14:14:41.000000000 +0200
+@@ -0,0 +1,86 @@
++
++#include "types.h"
++#include "mm.h"
++
++/*
++ * ELF HEADER
++ */
++typedef struct {
++	unsigned char e_ident[16];	/* ELF identification */
++	u16 e_type;		/* 2 (exec file) */
++	u16 e_machine;		/* 3 (intel architecture) */
++	u32 e_version;		/* 1 */
++	u32 e_entry;		/* starting point */
++	u32 e_phoff;		/* program header table offset */
++	u32 e_shoff;		/* section header table offset */
++	u32 e_flags;		/* various flags */
++	u16 e_ehsize;		/* ELF header (this) size */
++
++	u16 e_phentsize;	/* program header table entry size */
++	u16 e_phnum;		/* number of entries */
++
++	u16 e_shentsize;	/* section header table entry size */
++	u16 e_shnum;		/* number of entries */
++
++	u16 e_shstrndx;		/* index of the section name string table */
++} Elf32_Ehdr;
++
++/* 
++ * ELF identification
++ */
++#define	EI_MAG0		0
++#define	EI_MAG1		1
++#define	EI_MAG2		2
++#define	EI_MAG3		3
++#define	EI_CLASS	4
++#define	EI_DATA		5
++#define	EI_VERSION	6
++#define EI_PAD		7
++
++/* EI_MAG */
++#define	ELFMAG0		0x7f
++#define	ELFMAG1		'E'
++#define	ELFMAG2		'L'
++#define	ELFMAG3		'F'
++
++/* EI_CLASS */
++#define	ELFCLASSNONE	0	/* invalid class */
++#define	ELFCLASS32	1	/* 32-bit objects */
++#define	ELFCLASS64	2	/* 64-bit objects */
++
++/* EI_DATA */
++#define	ELFDATANONE	0	/* invalide data encoding */
++#define	ELFDATA2LSB	1	/* least significant byte first (0x01020304 is 0x04 0x03 0x02 0x01) */
++#define	ELFDATA2MSB	2	/* most significant byte first (0x01020304 is 0x01 0x02 0x03 0x04) */
++
++/* EI_VERSION */
++#define	EV_CURRENT	1
++#define	ELFVERSION	EV_CURRENT
++
++/* 
++ * PROGRAM HEADER 
++ */
++typedef struct {
++	u32 p_type;		/* type of segment */
++	u32 p_offset;
++	u32 p_vaddr;
++	u32 p_paddr;
++	u32 p_filesz;
++	u32 p_memsz;
++	u32 p_flags;
++	u32 p_align;
++} Elf32_Phdr;
++
++/* p_type */
++#define	PT_NULL             0
++#define	PT_LOAD             1
++#define	PT_DYNAMIC          2
++#define	PT_INTERP           3
++#define	PT_NOTE             4
++#define	PT_SHLIB            5
++#define	PT_PHDR             6
++#define	PT_LOPROC  0x70000000
++#define	PT_HIPROC  0x7fffffff
++
++int is_elf(char *);
++u32 load_elf(char *, struct page_directory *, struct page_list *);
+diff -u -r -N Ext2Read/kern/ext2.h ELF/kern/ext2.h
+--- Ext2Read/kern/ext2.h	2008-10-23 15:11:55.000000000 +0200
++++ ELF/kern/ext2.h	2008-10-23 15:13:41.000000000 +0200
+@@ -1,5 +1,8 @@
+ #include "types.h"
+ 
++#ifndef __EXT2__
++#define __EXT2__
++
+ struct ext2_super_block {
+ 	u32 s_inodes_count;	/* Total number of inodes */
+ 	u32 s_blocks_count;	/* Total number of blocks */
+@@ -128,6 +131,8 @@
+ #define	EXT2_S_IWOTH	0x0002	/* write */
+ #define	EXT2_S_IXOTH	0x0001	/* execute */
+ 
++#endif				/* __EXT2__ */
++
+ struct disk *ext2_get_disk_info(int);
+ struct ext2_super_block *ext2_read_sb(int);
+ struct ext2_group_desc *ext2_read_gd(struct disk *);
+diff -u -r -N Ext2Read/kern/kernel.c ELF/kern/kernel.c
+--- Ext2Read/kern/kernel.c	2008-12-08 14:27:42.000000000 +0100
++++ ELF/kern/kernel.c	2008-12-08 14:46:52.000000000 +0100
+@@ -10,7 +10,7 @@
+ #include "disk.h"
+ #include "kmalloc.h"
+ #include "ext2.h"
+-
++#include "elf.h"
+ 
+ void ok_msg(void)
+ {
+@@ -20,50 +20,10 @@
+ 	kattr = 0x07;
+ }
+ 
+-void task1(void)
+-{
+-	char *msg = (char *) 0x40001000;
+-	int i;
+-
+-	msg[0] = 't';
+-	msg[1] = 'a';
+-	msg[2] = 's';
+-	msg[3] = 'k';
+-	msg[4] = '1';
+-	msg[5] = '\n';
+-	msg[6] = 0;
+-
+-	while (1) {
+-		asm("mov %0, %%ebx; mov $0x01, %%eax; int $0x30":: "m"(msg));
+-		for (i = 0; i < 1000000; i++);
+-	}
+-
+-	return;			/* never go there */
+-}
+-
+-void task2(void)
+-{
+-	char *msg = (char *) 0x40001000;
+-	int i;
+-
+-	msg[0] = 't';
+-	msg[1] = 'a';
+-	msg[2] = 's';
+-	msg[3] = 'k';
+-	msg[4] = '2';
+-	msg[5] = '\n';
+-	msg[6] = 0;
+-
+-	while (1) {
+-		asm("mov %0, %%ebx; mov $0x01, %%eax; int $0x30":: "m"(msg));
+-		for (i = 0; i < 1000000; i++);
+-	}
+-
+-	return;			/* never go there */
+-}
+-
+ void kmain(struct multiboot_info *mbi)
+ {
++	int i, j;
++
+ 	printk("Pepin is booting...\n");
+ 	printk("RAM detected : %uk (lower), %uk (upper)\n", mbi->low_mem, mbi->high_mem);
+ 
+@@ -93,67 +53,43 @@
+ 	init_mm(mbi->high_mem);
+ 	ok_msg();
+ 
+-	/* Initialise le thread kernel */
+-	current = &p_list[0];
+-	current->pid = 0;
+-	current->state = 1;
+-	current->regs.cr3 = (u32) pd0;
+-
+-	load_task((char *) &task1, 0x2000);
+-	load_task((char *) &task2, 0x2000);
+-
+ 	{
+-		char *mmap;
+-		int i;
+-
+ 		struct disk *hd;
+ 		struct ext2_inode *inode;
+ 
+-		kattr = 0x47;
+-		printk("\nTesting Ext2\n");
+-		kattr = 0x07;
+-
+ 		/*
+ 		 * On alloue une structure pour stocker les informations
+ 		 * relative au filesysteme
+-		 * Note : la fonction ext2_get_disk_info() fait lit le superbloc et le
+-		 * tableau des descripteurs de groupes.
+ 		 */
+ 		hd = ext2_get_disk_info(0);
+ 
+-		/* 
+-		 * On affiche ensuite quelques infos.
+-		 */
+-		kattr = 0x0E;
+-		printk("Group descriptor info for group[0]:\n");
+-		kattr = 0x07;
+-		printk("free blocks: %d, free inodes: %d\n",
+-		     hd->gd[0].bg_free_blocks_count, hd->gd[0].bg_free_inodes_count);
++		/* Initialise le thread kernel */
++		current = &p_list[0];
++		current->pid = 0;
++		current->state = 1;
++		current->regs.cr3 = (u32) pd0;
+ 
+-		/*
+-		 * Lecture d'une inode
++		/* Lecture et chargement des fichiers executables correspondant
++ 	         * aux inodes 13 et 14 
+ 		 */
+-		kattr = 0x0E;
+-		printk("Infos about inode 14:\n");
+-		kattr = 0x07;
++		inode = ext2_read_inode(hd, 13);
++		load_task(hd, inode);
++
+ 		inode = ext2_read_inode(hd, 14);
+-		printk
+-		    ("i_mode: %4x, i_uid: %d, i_gid: %d, i_size:%d, i_links_count:%d\n",
+-		     inode->i_mode, inode->i_uid, inode->i_gid, inode->i_size, inode->i_links_count);
++		load_task(hd, inode);
+ 
+-		/*
+-		 * Lecture et affichage du fichier associe a cette inode
+-		 */
+-		kattr = 0x0E;
+-		printk("File content (inode 14) :\n");
++		kattr = 0x47;
++		printk("Interrupts are enable. System is ready !\n\n");
+ 		kattr = 0x07;
+-		mmap = ext2_read_file(hd, inode);
+-		for (i = 0; i < inode->i_size; i++)
+-			putcar(mmap[i]);
+-		printk("\n");
+-
+ 		hide_cursor();
+-		asm("hlt");
++
++		sti;
++
++		j = 0;
++		while (1) {
++			printk("Kernel: %d process running\n", n_proc);
++			for (i = 0; i < 10000000; i++);
++		}
+ 	}
+ 
+ }
+diff -u -r -N Ext2Read/kern/Makefile ELF/kern/Makefile
+--- Ext2Read/kern/Makefile	2008-10-06 16:11:40.000000000 +0200
++++ ELF/kern/Makefile	2008-10-13 16:15:38.000000000 +0200
+@@ -3,7 +3,7 @@
+ 
+ all: $(OBJ) 
+ 
+-kernel: boot.o kernel.o screen.o lib.o gdt.o idt.o interrupt.o int.o pic.o syscalls.o mm.o process.o printk.o schedule.o sched.o kmalloc.o disk.o ext2.o
++kernel: boot.o kernel.o screen.o lib.o gdt.o idt.o interrupt.o int.o pic.o syscalls.o mm.o process.o printk.o schedule.o sched.o kmalloc.o disk.o ext2.o elf.o
+ 	ld -Ttext=100000 --entry=_start $^ -o $@
+ 
+ boot.o: boot.asm
+@@ -20,7 +20,3 @@
+ 
+ clean:
+ 	rm -f $(OBJ) *.o
+-
+-indent: 
+-	indent -kr -i8 -ts8 *.c *.h
+-
+diff -u -r -N Ext2Read/kern/process.c ELF/kern/process.c
+--- Ext2Read/kern/process.c	2008-12-08 14:45:32.000000000 +0100
++++ ELF/kern/process.c	2008-12-08 14:46:39.000000000 +0100
+@@ -4,6 +4,8 @@
+ #include "lib.h"
+ #include "mm.h"
+ #include "kmalloc.h"
++#include "ext2.h"
++#include "elf.h"
+ 
+ #define __PLIST__
+ #include "process.h"
+@@ -11,19 +13,17 @@
+ /*
+  * Charge une tache en memoire
+  */
+-int load_task(char *fn, u32 code_size)
++int load_task(struct disk *hd, struct ext2_inode *inode)
+ {
+ 	struct page_directory *pd;
+ 	struct page_list *pglist;
+ 	struct page *kstack;
+ 
+-	char *v_addr;
+-	char *p_addr;
++	char *file;
+ 	char *ustack;
++	u32 e_entry;
+ 
+ 	int pid;
+-	int i;
+-
+ 
+ 	/* 
+ 	 * Calcul du pid du nouveau processus. Assume qu'on n'atteindra jamais
+@@ -48,39 +48,22 @@
+ 	 */
+ 	asm("mov %0, %%eax; mov %%eax, %%cr3"::"m"(pd->base->p_addr));
+ 
+-	/* Allocation de pages pour y copier la tache */
++	/* 
++	 * Charge le fichier et l'executable en memoire
++	 */
++	file = ext2_read_file(hd, inode);
+ 	pglist = (struct page_list *) kmalloc(sizeof(struct page_list));
+ 	pglist->page = 0;
+ 	pglist->next = 0;
+ 	pglist->prev = 0;
+ 
+-	i = 0;
+-	while (i < code_size) {
+-		/*
+-		 * Creation de l'espace d'adressage utilisateur a partir de
+-		 * l'adresse 0x40000000
+-		 */
+-		p_addr = get_page_frame();
+-		v_addr = (char *) (USER_OFFSET + i);
+-		pd_add_page(v_addr, p_addr, PG_USER, pd);
+-
+-		/* Mise a jour de la liste des pages utilisees */
+-		pglist->page = (struct page *) kmalloc(sizeof(struct page));
+-		pglist->page->p_addr = p_addr;
+-		pglist->page->v_addr = v_addr;
+-
+-		pglist->next = (struct page_list *) kmalloc(sizeof(struct page_list));
+-		pglist->next->page = 0;
+-		pglist->next->next = 0;
+-		pglist->next->prev = pglist;
+-
+-		pglist = pglist->next;
+-
+-		i += PAGESIZE;
+-	};
+-
+-	/* Copie du code en memoire */
+-	memcpy((char *) USER_OFFSET, fn, code_size);
++	e_entry = (u32) load_elf(file, pd, pglist);
++	kfree(file);
++	if (e_entry == 0) {
++		asm("mov %0, %%eax ;mov %%eax, %%cr3"::"m" (current->regs.cr3));
++		pd_destroy(pd);
++		return 0;
++	}
+ 
+ 
+ 	/* Cree la pile utilisateur */
+@@ -99,12 +82,11 @@
+ 	p_list[pid].regs.esp = USER_STACK + PAGESIZE - 16;
+ 	p_list[pid].regs.eflags = 0x0;
+ 	p_list[pid].regs.cs = 0x23;
+-	p_list[pid].regs.eip = 0x40000000;
++	p_list[pid].regs.eip = e_entry;
+ 	p_list[pid].regs.ds = 0x2B;
+ 	p_list[pid].regs.es = 0x2B;
+ 	p_list[pid].regs.fs = 0x2B;
+ 	p_list[pid].regs.gs = 0x2B;
+-
+ 	p_list[pid].regs.cr3 = (u32) pd->base->p_addr;
+ 
+ 	p_list[pid].kstack.ss0 = 0x18;
+diff -u -r -N Ext2Read/kern/process.h ELF/kern/process.h
+--- Ext2Read/kern/process.h	2008-12-08 14:24:08.000000000 +0100
++++ ELF/kern/process.h	2008-12-08 14:28:26.000000000 +0100
+@@ -1,9 +1,10 @@
+ #include "types.h"
++#include "ext2.h"
+ 
+ #define KERNELMODE 0
+ #define USERMODE   1
+ 
+-#define MAXPID	32
++#define MAXPID     32
+ 
+ struct process {
+ 	int pid;
+@@ -54,5 +55,4 @@
+ 
+ #endif
+ 
+-
+-int load_task(char *, u32);
++int load_task(struct disk *, struct ext2_inode *);
+diff -u -r -N Ext2Read/kern/syscalls.c ELF/kern/syscalls.c
+--- Ext2Read/kern/syscalls.c	2008-12-09 15:13:17.000000000 +0100
++++ ELF/kern/syscalls.c	2008-12-09 15:12:58.000000000 +0100
+@@ -1,33 +1,85 @@
+ #include "types.h"
+ #include "lib.h"
+ #include "io.h"
++#include "process.h"
++#include "kmalloc.h"
++#include "mm.h"
++#include "schedule.h"
+ 
+ void do_syscalls(int sys_num)
+ {
+-	char *u_str;
+-	u32 *pa;
+-	int i;
+-
++	/* print console */
+ 	if (sys_num == 1) {
+-	      asm("mov %%ebx, %0": "=m"(u_str):);
++		char *u_str;
++		int i;
+ 
++		asm("mov %%ebx, %0": "=m"(u_str):);
+ 		for (i = 0; i < 100000; i++);	/* temporisation */
+ 
+ 		cli;
+ 		printk(u_str);
+ 		sti;
+-	} else if (sys_num == 2) {
+-	      asm("mov %%ebp, %0": "=m"(pa):);
+-		printk("eax: %p ecx: %p edx: %p ebx: %p\n", pa[12], pa[11],
+-		       pa[10], pa[9]);
++	}
++
++	/* exit */
++	else if (sys_num == 2) {
++		u16 kss;
++		u32 kesp;
++		struct page_list *pl, *oldpl;
++
++		cli;
++
++		n_proc--;
++		current->state = 0;
++
++		/* 
++		 * Liberation des ressources memoire allouees au processus :
++		 *   - les pages utilisees par le code executable
++		 *   - la pile utilisateur
++		 *   - la pile noyau
++		 *   - le repertoire et les tables de pages
++		 */
++
++		/* Libere la memoire occupee par l'executable */
++		pl = current->pglist;
++		while (pl) {
++			release_page_frame(pl->page->p_addr);
++			kfree(pl->page);
++			oldpl = pl;
++			pl = pl->next;
++			kfree(oldpl);
++		}
++
++		/* Libere la pile utilisateur */
++		release_page_frame((u32) get_p_addr((char *) USER_STACK));	
++
++		/* Libere la pile noyau */
++		kss = p_list[0].regs.ss;
++		kesp = p_list[0].regs.esp;
++		asm("mov %0, %%ss; mov %1, %%esp;"::"m"(kss), "m"(kesp));
++		release_page_from_heap((char *) ((u32) current->kstack.esp0 & 0xFFFFF000));
++
++		/* Libere le repertoire et les tables de pages */
++		asm("mov %0, %%eax; mov %%eax, %%cr3"::"m"(pd0));
++		pd_destroy(current->pd);
++
++		switch_to_task(0, KERNELMODE);
++	}
++
++	/* dump regs */
++	else if (sys_num == 3) {
++		u32 *pa;
++
++		asm("mov %%ebp, %0": "=m"(pa):);
++
++		printk("eax: %p ecx: %p edx: %p ebx: %p\n", pa[12], pa[11], pa[10], pa[9]);
+ 		printk("ds: %p esi: %p edi: %p\n", pa[4], pa[6], pa[5]);
+ 		printk("ss: %p ebp: %p esp: %p\n", pa[17], pa[7], pa[16]);
+ 		printk("cs: %p eip: %p\n", pa[14], pa[13]);
++	}
+ 
+-
+-	} else {
++	else
+ 		printk("unknown syscall %d\n", sys_num);
+-	}
+ 
+ 	return;
+ }

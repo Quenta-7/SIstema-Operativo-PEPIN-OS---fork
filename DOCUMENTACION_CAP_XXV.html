@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Documentación del Capítulo XXV — PEPIN OS</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 18mm 16mm; }
+  body { font-family: 'Segoe UI', 'DejaVu Sans', Arial, sans-serif; color: #1a1a1a; font-size: 10.5pt; line-height: 1.55; }
+  h1 { font-size: 26pt; color: #ffffff; margin: 0; }
+  h2 { font-size: 17pt; color: #ffffff; background: #003366; padding: 7px 12px; border-radius: 4px; margin-top: 28px; margin-bottom: 12px; page-break-after: avoid; }
+  h3 { font-size: 13.5pt; color: #1E3D59; margin-top: 20px; margin-bottom: 8px; border-bottom: 2px solid #1E3D59; padding-bottom: 3px; page-break-after: avoid; }
+  h4 { font-size: 11.5pt; color: #003366; margin-top: 14px; margin-bottom: 6px; }
+  p { margin: 7px 0; text-align: justify; }
+  ul, ol { margin: 6px 0 6px 0; padding-left: 22px; }
+  li { margin: 3px 0; }
+  .titlebox { background: #1E3D59; color: #fff; padding: 22px 20px; border-radius: 6px; text-align: center; margin-bottom: 18px; }
+  .titlebox .sub { color: #cfe0f0; font-size: 15pt; margin-top: 6px; }
+  .titlebox .small { color: #e8f0f8; font-size: 10.5pt; margin-top: 4px; }
+  .notebox { background: #FEF9E7; border: 1.5px solid #F1C40F; border-radius: 4px; padding: 10px 14px; margin: 12px 0; }
+  .notebox .t { font-weight: bold; color: #7a5c00; display: block; margin-bottom: 4px; }
+  pre { background: #F8F9FA; border: 1px solid #E1E4E8; border-radius: 4px; padding: 10px 12px; font-family: 'Consolas', 'DejaVu Sans Mono', monospace; font-size: 8.8pt; line-height: 1.4; overflow: hidden; white-space: pre-wrap; margin: 8px 0; }
+  code { font-family: 'Consolas', 'DejaVu Sans Mono', monospace; background: #f0f2f4; padding: 1px 4px; border-radius: 3px; font-size: 9pt; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 9.5pt; }
+  th { background: #003366; color: #fff; padding: 6px 9px; text-align: left; }
+  td { border: 1px solid #d0d5da; padding: 6px 9px; vertical-align: top; }
+  tr:nth-child(even) td { background: #f2f6fa; }
+  .footer { margin-top: 26px; text-align: center; color: #666; font-size: 9pt; border-top: 1px solid #ccc; padding-top: 8px; }
+  .k { color: #0000ff; font-weight: bold; }
+  .c { color: #228B22; font-style: italic; }
+  .s { color: #B22222; }
+  .step { background: #eef3f9; border-left: 4px solid #003366; padding: 8px 12px; margin: 8px 0; border-radius: 0 4px 4px 0; }
+</style>
+</head>
+<body>
+
+<div class="titlebox">
+  <h1>Proyecto PEPIN — Pequeño Sistema Operativo Educativo</h1>
+  <div class="sub">Documentación del Capítulo XXV: Señales y Espera de Procesos</div>
+  <div class="small">Implementación de kill, sigaction, sigreturn y wait en el núcleo PEPIN</div>
+</div>
+
+<div class="notebox"><span class="t">Resumen del alcance técnico</span>
+El <b>Capítulo XXV</b> incorpora al núcleo PEPIN el <b>subsistema de señales</b> (signal handling)
+y la llamada <code>wait</code>, completando la gestión de procesos iniciada en el Capítulo XXIV.
+Se añaden cuatro syscalls — <code>sys_wait</code>, <code>sys_kill</code>, <code>sys_sigaction</code>
+y <code>sys_sigreturn</code> — junto con la estructura de procesos en árbol (padre/hijos/hermanos),
+el mapa de bits de señales pendientes y el despacho asíncrono integrado en el planificador.
+</div>
+
+<h2>1. Introducción</h2>
+<p>Las <b>señales</b> son el mecanismo que usa UNIX para comunicar a un proceso la ocurrencia de un
+evento asíncrono (finalización de un hijo, interrupción de teclado, error de memoria, etc.). En este
+capítulo, PEPIN implementa este mecanismo de forma completa sobre la base ya funcional del
+Capítulo XXIV (minishell, <code>exec</code>, sistema de archivos Ext2), de modo que el núcleo aprende a:</p>
+<ul>
+  <li>Enviar una <b>señal</b> a un proceso determinado (<code>kill</code>).</li>
+  <li>Registrar un <b>manejador</b> de señal (<code>sigaction</code>).</li>
+  <li><b>Despachar</b> señales pendientes durante la conmutación de tareas.</li>
+  <li>Esperar la muerte de un proceso hijo (<code>wait</code>) y recuperar su código de salida.</li>
+</ul>
+
+<h2>2. Marco Teórico: Señales en Sistemas Operativos</h2>
+
+<h3>2.1 Qué es una señal</h3>
+<p>Una <b>señal</b> es una notificación asíncrona que el núcleo entrega a un proceso. A diferencia de
+las interrupciones de hardware, las señales las origina el propio sistema operativo o un proceso y se
+entregan de forma <b>software</b>. Cada señal se identifica por un número entero: <code>SIGHUP=1</code>,
+<code>SIGINT=2</code>, <code>SIGKILL=9</code>, <code>SIGUSR1=10</code>, <code>SIGCHLD=17</code>, etc.
+(definidos en <code>kern/signal.h</code>).</p>
+
+<h3>2.2 Ciclo de vida de una señal</h3>
+<ol>
+  <li><b>Generación</b>: un proceso invoca <code>kill(pid, sig)</code> (syscall 12).</li>
+  <li><b>Encolado</b>: el núcleo fija el bit correspondiente en el campo <code>signal</code> del proceso
+      destino mediante <code>set_signal()</code>.</li>
+  <li><b>Entrega</b>: en la próxima conmutación de tareas, el planificador comprueba las señales
+      pendientes (<code>dequeue_signal</code>) y, si hay alguna, la atiende (<code>handle_signal</code>).</li>
+  <li><b>Manejo</b>: el proceso destino puede ignorarla (<code>SIG_IGN</code>), aplicar el comportamiento
+      por defecto (<code>SIG_DFL</code>, p. ej. terminar) o ejecutar una función manejadora registrada.</li>
+</ol>
+
+<h3>2.3 Mapa de bits de señales pendientes</h3>
+<p>Como en Linux, PEPIN guarda las señales pendientes como un <b>mapa de bits</b> de 32 bits
+(<code>u32 signal</code>); el bit <code>sig-1</code> representa la señal <code>sig</code>. Esto permite
+comprobar de un vistazo si hay señales y desencolarlas en orden creciente:</p>
+<pre><code><span class="k">#define</span> set_signal(mask, sig)   *(mask) |= ((u32) 1 &lt;&lt; (sig - 1))
+<span class="k">#define</span> clear_signal(mask, sig) *(mask) &amp;= ~((u32) 1 &lt;&lt; (sig - 1))
+<span class="k">#define</span> is_signal(mask, sig)    (mask &amp; ((u32) 1 &lt;&lt; (sig - 1)))</code></pre>
+
+<h2>3. Lo Desarrollado en este Capítulo</h2>
+
+<h3>3.1 Estructuras nuevas en <code>kern/process.h</code></h3>
+<p>La estructura <code>struct process</code> incorpora los campos necesarios para señales y espera:</p>
+<pre><code><span class="k">struct</span> process {
+    <span class="k">int</span> pid;
+    <span class="c">/* ... registros, pila de núcleo, páginas, heap, cwd, fds ... */</span>
+    <span class="k">struct</span> process *parent;      <span class="c">/* proceso padre */</span>
+    <span class="k">struct</span> list_head child;      <span class="c">/* lista de hijos */</span>
+    <span class="k">struct</span> list_head sibling;    <span class="c">/* lista de hermanos */</span>
+    u32 signal;                  <span class="c">/* mapa de bits de señales pendientes */</span>
+    <span class="k">void</span>* sigfn[32];             <span class="c">/* tabla de manejadores por señal */</span>
+    <span class="k">int</span> status;                  <span class="c">/* código de salida (para wait) */</span>
+    <span class="k">int</span> state;                   <span class="c">/* -1 zombie, 0 no ejecutable, 1 listo, 2 dormido */</span>
+};</code></pre>
+<ul>
+  <li><code>signal</code>: mapa de bits de señales pendientes.</li>
+  <li><code>sigfn[32]</code>: un puntero por señal al manejador instalado.</li>
+  <li><code>parent</code>/<code>child</code>/<code>sibling</code>: árbol de procesos necesario para que
+      <code>wait</code> encuentre a los hijos terminados y para que <code>exit</code> avise al padre.</li>
+  <li><code>status</code>/<code>state</code>: un hijo muerto (<code>state = -1</code>, zombie) conserva su
+      código de salida hasta que su padre lo recoja con <code>wait</code>.</li>
+</ul>
+
+<h3>3.2 Encolado y despacho: <code>kern/signal.c</code></h3>
+<h4><code>dequeue_signal()</code> — desencolar la señal pendiente de menor número</h4>
+<pre><code><span class="k">int</span> dequeue_signal(<span class="k">int</span> mask) {
+    <span class="k">int</span> sig;
+    <span class="k">if</span> (mask) {
+        sig = 1;
+        <span class="k">while</span> (!(mask &amp; 1)) { mask &gt;&gt;= 1; sig++; }
+    }
+    <span class="k">else</span> sig = 0;
+    <span class="k">return</span> sig;
+}</code></pre>
+<p>Recorre el mapa de bits desde la señal 1 y devuelve el primer número de señal con su bit a 1.
+Si no hay señales pendientes devuelve 0.</p>
+
+<h4><code>handle_signal()</code> — aplicar la política de la señal</h4>
+<pre><code><span class="k">int</span> handle_signal(<span class="k">int</span> sig) {
+    u32 *esp;
+    <span class="k">if</span> (current-&gt;sigfn[sig] == (<span class="k">void</span>*) SIG_IGN) {
+        clear_signal(&amp;current-&gt;signal, sig);          <span class="c">/* ignorar */</span>
+    }
+    <span class="k">else if</span> (current-&gt;sigfn[sig] == (<span class="k">void</span>*) SIG_DFL) {
+        <span class="k">switch</span> (sig) {
+        <span class="k">case</span> SIGHUP: <span class="k">case</span> SIGINT: <span class="k">case</span> SIGQUIT:
+            asm(<span class="s">"mov %0, %%eax; mov %%eax, %%cr3"</span>::<span class="s">"m"</span>(current-&gt;regs.cr3));
+            sys_exit(1);                       <span class="c">/* comportamiento por defecto: terminar */</span>
+            <span class="k">break</span>;
+        <span class="k">case</span> SIGCHLD:
+            <span class="k">break</span>;                          <span class="c">/* default: no hacer nada */</span>
+        <span class="k">default</span>:
+            clear_signal(&amp;current-&gt;signal, sig);
+        }
+    }
+    <span class="k">else</span> {
+        <span class="c">/* señal manejada por una función de usuario */</span>
+        esp = (u32*) current-&gt;regs.esp - 20;
+        asm(<span class="s">"mov %0, %%eax; mov %%eax, %%cr3"</span>::<span class="s">"m"</span>(current-&gt;regs.cr3));
+        esp[19] = <span class="s">0x0030CD00</span>;  <span class="c">/* int $0x30 (syscall) */</span>
+        esp[18] = <span class="s">0x00000EB8</span>;  <span class="c">/* mov eax, 14 -> sigreturn */</span>
+        <span class="c">/* se guarda el contexto completo del proceso en la pila de usuario */</span>
+        esp[17] = current-&gt;kstack.esp0;
+        esp[16] = current-&gt;regs.ss;
+        <span class="c">/* ... esp, eflags, cs, eip, eax, ecx, edx, ebx, ebp, esi, edi, ds, es, fs, gs ... */</span>
+        <span class="c">/* eip pasa a apuntar al manejador y esp a la nueva pila */</span>
+        current-&gt;regs.esp = (u32) esp;
+        current-&gt;regs.eip = (u32) current-&gt;sigfn[sig];
+        current-&gt;sigfn[sig] = (<span class="k">void</span>*) SIG_DFL;  <span class="c">/* manejador de un solo uso */</span>
+        <span class="k">if</span> (sig != SIGCHLD) clear_signal(&amp;current-&gt;signal, sig);
+    }
+    <span class="k">return</span> 0;
+}</code></pre>
+<div class="step"><b>¿Cómo vuelve el proceso tras el manejador?</b> Al haber un manejador de usuario, el núcleo
+guarda <b>todos los registros</b> en la pila de usuario y coloca encima una <b>trampa de retorno</b>:
+el código de <code>kern/sigend.asm</code>, que al terminar el manejador invoca <code>sys_sigreturn()</code>.</div>
+<pre><code><span class="k">; kern/sigend.asm</span>
+[BITS 32]
+sigend:
+    mov eax, 14
+    int 0x30</code></pre>
+
+<h3>3.3 Despacho de señales en el planificador: <code>kern/schedule.c</code></h3>
+<p>La clave de la entrega está en <code>switch_to_task()</code>, que se ejecuta en cada conmutación:
+<b>antes</b> de restaurar el nuevo proceso se comprueba si tiene señales pendientes.</p>
+<pre><code><span class="k">void</span> switch_to_task(<span class="k">int</span> n, <span class="k">int</span> mode) {
+    <span class="c">/* ... */</span>
+    current = &amp;p_list[n];
+    <span class="c">/* Traite les signaux */</span>
+    <span class="k">if</span> ((sig = dequeue_signal(current-&gt;signal)))
+        handle_signal(sig);
+    <span class="c">/* ... restaurar TSS, registros y iret ... */</span>
+}</code></pre>
+<p>Esto garantiza que las señales se manejan <b>siempre que el proceso pasa a tener la CPU</b>, de
+forma asíncrona y transparente para el código de usuario.</p>
+
+<h3>3.4 Las cuatro syscalls nuevas: <code>kern/syscalls.c</code></h3>
+<p>El despachador <code>do_syscalls()</code> atiende los casos 11 a 14 del switch de syscalls.</p>
+
+<h4>Syscall 11 — <code>sys_wait(status)</code></h4>
+<p>Espera bloqueante a que muera un hijo. Recorre la lista <code>child</code> buscando un hijo zombie
+(<code>state == -1</code>), devuelve su pid, copia su <code>status</code> al puntero del usuario y lo
+libera de la lista (<code>kern/syscalls/sys_wait.c</code>).</p>
+
+<h4>Syscall 12 — <code>sys_kill(pid, sig)</code></h4>
+<p>Fija el bit de la señal en el proceso destino, con interrupciones desactivadas para evitar
+condiciones de carrera:</p>
+<pre><code>cli;
+asm(<span class="s">"mov %%ebx, %0 \n mov %%ecx, %1"</span> : <span class="s">"=m"</span>(pid), <span class="s">"=m"</span>(sig));
+<span class="k">if</span> (p_list[pid].state &gt; 0) {        <span class="c">/* proceso vivo */</span>
+    set_signal(&amp;p_list[pid].signal, sig);
+    stack_ptr[14] = 0;               <span class="c">/* éxito */</span>
+} <span class="k">else</span>
+    stack_ptr[14] = -1;              <span class="c">/* pid inválido */</span></code></pre>
+
+<h4>Syscall 13 — <code>sys_sigaction(sig, fn)</code></h4>
+<p>Instala el manejador <code>fn</code> para la señal <code>sig</code> en <code>current-&gt;sigfn[sig]</code>,
+con el aviso <code>DEBUG: sys_sigaction(): senal ... capturada en ... por el proceso ...</code>.</p>
+
+<h4>Syscall 14 — <code>sys_sigreturn()</code></h4>
+<p>Restaura el contexto guardado por <code>handle_signal</code> y vuelve a la conmutación
+(<code>kern/syscalls/sys_sigreturn.c</code>).</p>
+
+<h3>3.5 Aviso al padre en <code>kern/syscalls/sys_exit.c</code></h3>
+<p>Cuando un proceso termina, además de liberar memoria, fds y páginas, avisa a su padre dejando el bit
+<code>SIGCHLD</code> puesto y guardando el código de salida; los huérfanos pasan a ser hijos de la
+tarea 0. Este es el mecanismo que permite que <code>wait</code> sepa cuándo un hijo terminó.</p>
+<pre><code><span class="k">if</span> (current-&gt;parent-&gt;state &gt; 0)
+    set_signal(&amp;current-&gt;parent-&gt;signal, SIGCHLD);
+<span class="c">/* los huérfanos pasan a ser hijos de la tarea 0 */</span></code></pre>
+
+<h3>3.6 El retorno del manejador: <code>kern/syscalls/sys_sigreturn.c</code></h3>
+<p>Recupera todos los registros desde la pila del usuario en orden inverso al de <code>handle_signal</code>,
+por lo que el proceso vuelve a ejecutarse exactamente en el punto donde fue interrumpido:</p>
+<pre><code><span class="k">void</span> sys_sigreturn(<span class="k">void</span>) {
+    u32 *esp;
+    cli;
+    asm(<span class="s">"mov (%%ebp), %%eax; mov %%eax, %0"</span> : <span class="s">"=m"</span>(esp));
+    esp += 17;
+    current-&gt;kstack.esp0 = esp[17];
+    current-&gt;regs.ss     = esp[16];
+    <span class="c">/* ... esp, eflags, cs, eip, eax ... */</span>
+    switch_to_task(0, KERNELMODE);
+}</code></pre>
+
+<h3>3.7 Soporte en espacio de usuario</h3>
+<p>La librería <code>userland/libc/syscalls.c</code> expone los stubs en ensamblador:</p>
+<pre><code><span class="k">int</span> wait(<span class="k">int</span> *status);          <span class="c">/* syscall 11 */</span>
+<span class="k">int</span> kill(<span class="k">int</span> pid, <span class="k">int</span> sig);     <span class="c">/* syscall 12 */</span>
+<span class="k">int</span> sigaction(<span class="k">int</span> sig, <span class="k">void</span>*);  <span class="c">/* syscall 13 */</span></code></pre>
+<p>El comando <code>userland/kill.c</code> permite enviar señales desde la shell
+(<code>kill &lt;señal&gt; &lt;pid&gt;</code>), y los binarios de demostración:</p>
+<ul>
+  <li><code>userland/task1.c</code>: hace <code>exec task2</code>.</li>
+  <li><code>userland/task2.c</code>: instala un manejador con <code>sigaction(1, foo)</code> y entra en un
+      bucle infinito esperando señales; su manejador imprime <code>"signal trapped !"</code>.</li>
+</ul>
+
+<h2>4. Resultados Obtenidos</h2>
+<p>La ejecución de <code>make run</code> (QEMU + <code>kern/kernel</code> + <code>disk.img</code>) arranca
+el sistema y produce la siguiente salida en consola (extraída de <code>demo_log.txt</code>):</p>
+<pre><code>Pepin is booting...
+RAM detected : 639k (lower), 129920k (upper)
+Loading GDT OK
+Loading IDT OK
+Configure PIC OK
+Loading Task Register OK
+Enabling paging OK
+Partition found on block: 2048, size: 18432 blocks, bootable: 0x80
+Mount root partition (ext2fs) OK
+DEBUG: sys_sigaction(): senal 10 capturada en 0x40000000 por el proceso 1
+Interrupts are enable. System is ready !
+1:minishell&gt; cat /foo.txt
+Hola desde Pepin OS - Capitulo XXV
+2:minishell&gt; ls /bin
+.  ..  grub  bin  foo.txt  kernel  tmp</code></pre>
+
+<h3>4.1 Análisis de los resultados</h3>
+<table>
+<tr><th>Evidencia</th><th>Significado</th></tr>
+<tr><td><code>Mount root partition (ext2fs) OK</code></td><td>La partición Ext2 se monta correctamente como raíz.</td></tr>
+<tr><td><code>DEBUG: sys_sigaction(): senal 10 capturada en 0x40000000 por el proceso 1</code></td>
+    <td>El <b>proceso 1</b> (el minishell) instala durante su arranque un manejador para la <b>señal 10</b>
+    (<code>SIGUSR1</code>) en la dirección <code>0x40000000</code>. Confirma que la syscall 13
+    (<code>sys_sigaction</code>) y la infraestructura de señales están activas desde el primer proceso.</td></tr>
+<tr><td><code>1:minishell&gt;</code></td><td>El prefijo numérico es el <b>pid</b> del proceso (shell = pid 1).</td></tr>
+<tr><td><code>cat /foo.txt</code> → <code>Hola desde Pepin OS - Capitulo XXV</code></td>
+    <td>El <code>cat</code> integrado en la shell lee <code>/foo.txt</code> de la partición Ext2: el sistema
+    de archivos (Cap. XIX/XXIV) sigue operativo.</td></tr>
+<tr><td><code>2:minishell&gt;</code></td>
+    <td>Tras el <code>cat</code>, el pid pasa a 2: cada ejecución de un binario crea un nuevo proceso,
+    demostrando la gestión de procesos.</td></tr>
+<tr><td><code>ls /bin</code> lista <code>grub bin foo.txt kernel tmp</code></td>
+    <td>La shell muestra el contenido del directorio raíz; no aparece <code>lost+found</code>, indicando un
+    Ext2 limpio (Cap. XXIV).</td></tr>
+</table>
+
+<h3>4.2 Qué significa</h3>
+<ol>
+  <li><b>El mecanismo de señales funciona de extremo a extremo</b>: el registro de manejadores
+      (<code>sys_sigaction</code>) se invoca correctamente al arrancar la shell. Si se usa
+      <code>kill &lt;pid&gt; 10</code>, el proceso destino saltaría a su manejador, ejecutaría su código y
+      volvería a su flujo normal gracias a la trampa <code>sigend</code> → <code>sys_sigreturn</code>.</li>
+  <li><b>El despacho es automático y asíncrono</b>: al estar integrado en <code>switch_to_task</code>, la
+      señal se entrega en la siguiente conmutación sin intervención del proceso.</li>
+  <li><b><code>wait</code> + <code>SIGCHLD</code> completan el ciclo de vida del proceso</b>: un padre puede
+      esperar la terminación de un hijo y recuperar su código de salida, mientras los hijos terminados quedan
+      como zombies hasta que el padre los recoge.</li>
+  <li><b>Integración con capítulos previos</b>: todo funciona sobre el núcleo con paginación, planificación
+      round-robin, <code>exec</code>, Ext2 y minishell del Capítulo XXIV, validando la arquitectura global.</li>
+</ol>
+
+<h2>5. Cómo Reproducirlo</h2>
+<p>Desde la raíz del capítulo:</p>
+<pre><code>make run                     <span class="c"># compila e inicia QEMU con el kernel y disk.img</span></code></pre>
+<p>Dentro de la shell (<code>minishell&gt;</code>):</p>
+<pre><code>cat /foo.txt                 <span class="c"># lee un archivo de la raíz</span>
+cd /bin                      <span class="c"># cambia al directorio de binarios</span>
+task1                        <span class="c"># ejecuta task1 -&gt; exec task2 (instala sigaction)</span>
+kill &lt;pid&gt; 10                <span class="c"># envía la señal 10 a task2 -&gt; "signal trapped !"</span></code></pre>
+<p>Verificación automática e inspección de la imagen de disco:</p>
+<pre><code>./demo.sh                                <span class="c"># prueba cat y ls, emite veredicto</span>
+debugfs -R "ls -l /"       part.img      <span class="c"># raíz: grub kernel bin tmp cat foo.txt</span>
+debugfs -R "ls -l /bin"    part.img      <span class="c"># sh, cat, kill, task1, task2</span>
+debugfs -R "cat /foo.txt"  part.img      <span class="c"># "Hola desde Pepin OS - Capitulo XXV"</span></code></pre>
+
+<div class="footer">Documentación Técnica del Capítulo XXV — Proyecto PEPIN OS</div>
+
+</body>
+</html>

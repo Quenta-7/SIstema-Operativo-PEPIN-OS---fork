@@ -1,0 +1,479 @@
+diff -u -r -N Disk/kern/disk.c Ext2Read/kern/disk.c
+--- Disk/kern/disk.c	2008-10-03 16:01:05.000000000 +0200
++++ Ext2Read/kern/disk.c	2008-10-06 16:59:28.000000000 +0200
+@@ -1,5 +1,7 @@
+ #include "types.h"
++#include "kmalloc.h"
+ #include "io.h"
++#include "lib.h"
+ 
+ int bl_common(int drive, int numblock, int count)
+ {
+@@ -53,3 +55,25 @@
+ 
+ 	return count;
+ }
++
++/* 
++ * Read count bytes on disk
++ */
++int disk_read(int drive, int offset, char *buf, int count)
++{
++	char *bl_buffer;
++	int bl_begin, bl_end, blocks;
++
++	bl_begin = offset / 512;
++	bl_end = (offset + count) / 512;
++	blocks = bl_end - bl_begin + 1;
++
++	bl_buffer = (char *) kmalloc(blocks * 512);
++
++	bl_read(drive, bl_begin, blocks, bl_buffer);
++	memcpy(buf, (char *) (bl_buffer + offset % 512), count);
++
++	kfree(bl_buffer);
++
++	return count;
++}
+diff -u -r -N Disk/kern/disk.h Ext2Read/kern/disk.h
+--- Disk/kern/disk.h	2008-10-06 16:06:22.000000000 +0200
++++ Ext2Read/kern/disk.h	2008-10-06 15:58:25.000000000 +0200
+@@ -1,3 +1,5 @@
+ 
+ int bl_read(int, int, int, char *);	/* drive, block, count, buf */
+ int bl_write(int, int, int, char *);
++
++int disk_read(int, int, char *, int);	/* drive, offset, buf, count */
+diff -u -r -N Disk/kern/ext2.c Ext2Read/kern/ext2.c
+--- Disk/kern/ext2.c	1970-01-01 01:00:00.000000000 +0100
++++ Ext2Read/kern/ext2.c	2008-12-01 16:46:26.000000000 +0100
+@@ -0,0 +1,173 @@
++#include "ext2.h"
++#include "disk.h"
++#include "kmalloc.h"
++#include "lib.h"
++
++
++/*
++ * Initialise la structure decrivant le disque logique.
++ * Offset correspond au debut de la partition.
++ */
++struct disk *ext2_get_disk_info(int device)
++{
++	int i, j;
++	struct disk *hd;
++
++	hd = (struct disk *) kmalloc(sizeof(struct disk));
++
++	hd->device = device;
++	hd->sb = ext2_read_sb(device);
++	hd->blocksize = 1024 << hd->sb->s_log_block_size;
++
++	i = (hd->sb->s_blocks_count / hd->sb->s_blocks_per_group) +
++	    ((hd->sb->s_blocks_count % hd->sb->s_blocks_per_group) ? 1 : 0);
++	j = (hd->sb->s_inodes_count / hd->sb->s_inodes_per_group) +
++	    ((hd->sb->s_inodes_count % hd->sb->s_inodes_per_group) ? 1 : 0);
++	hd->groups = (i > j) ? i : j;
++
++	hd->gd = ext2_read_gd(hd);
++
++	return hd;
++}
++
++struct ext2_super_block *ext2_read_sb(int device)
++{
++	struct ext2_super_block *sb;
++
++	sb = (struct ext2_super_block *) kmalloc(sizeof(struct ext2_super_block));
++	disk_read(device, 1024, (char *) sb, sizeof(struct ext2_super_block));
++
++	return sb;
++}
++
++struct ext2_group_desc *ext2_read_gd(struct disk *hd)
++{
++	struct ext2_group_desc *gd;
++	int offset, gd_size;
++
++	/* localisation du bloc */
++	offset = (hd->blocksize == 1024) ? 2048 : hd->blocksize;
++
++	/* taille occupee par les descripteurs */
++	gd_size = hd->groups * sizeof(struct ext2_group_desc);
++
++	/* creation du tableau de descripteurs */
++	gd = (struct ext2_group_desc *) kmalloc(gd_size);
++
++	disk_read(hd->device, offset, (char *) gd, gd_size);
++
++	return gd;
++}
++
++/* Retourne la structure d'inode a partir de son numero */
++struct ext2_inode *ext2_read_inode(struct disk *hd, int i_num)
++{
++	int gr_num, index, offset;
++	struct ext2_inode *inode;
++
++	inode = (struct ext2_inode *) kmalloc(sizeof(struct ext2_inode));
++
++	/* groupe qui contient l'inode */
++	gr_num = (i_num - 1) / hd->sb->s_inodes_per_group;
++
++	/* index de l'inode dans le groupe */
++	index = (i_num - 1) % hd->sb->s_inodes_per_group;
++
++	/* offset de l'inode sur le disk */
++	offset =
++	    hd->gd[gr_num].bg_inode_table * hd->blocksize + index * hd->sb->s_inode_size;
++
++	/* lecture */
++	disk_read(hd->device, offset, (char *) inode, hd->sb->s_inode_size);
++
++	return inode;
++}
++
++char *ext2_read_file(struct disk *hd, struct ext2_inode *inode)
++{
++	char *mmap_base, *mmap_head, *buf;
++
++	int *p, *pp, *ppp;
++	int i, j, k;
++	int n, size;
++
++	buf = (char *) kmalloc(hd->blocksize);
++	p = (int *) kmalloc(hd->blocksize);
++	pp = (int *) kmalloc(hd->blocksize);
++	ppp = (int *) kmalloc(hd->blocksize);
++
++	/* taille totale du fichier */
++	size = inode->i_size;
++	mmap_head = mmap_base = kmalloc(size);
++
++	/* direct block number */
++	for (i = 0; i < 12 && inode->i_block[i]; i++) {
++		disk_read(hd->device, inode->i_block[i] * hd->blocksize, buf, hd->blocksize);
++
++		n = ((size > hd->blocksize) ? hd->blocksize : size);
++		memcpy(mmap_head, buf, n);
++		mmap_head += n;
++		size -= n;
++	}
++
++	/* indirect block number */
++	if (inode->i_block[12]) {
++		disk_read(hd->device, inode->i_block[12] * hd->blocksize, (char *) p, hd->blocksize);
++
++		for (i = 0; i < hd->blocksize / 4 && p[i]; i++) {
++			disk_read(hd->device, p[i] * hd->blocksize, buf, hd->blocksize);
++
++			n = ((size > hd->blocksize) ? hd->blocksize : size);
++			memcpy(mmap_head, buf, n);
++			mmap_head += n;
++			size -= n;
++		}
++	}
++
++	/* bi-indirect block number */
++	if (inode->i_block[13]) {
++		disk_read(hd->device, inode->i_block[13] * hd->blocksize, (char *) p, hd->blocksize);
++
++		for (i = 0; i < hd->blocksize / 4 && p[i]; i++) {
++			disk_read(hd->device, p[i] * hd->blocksize, (char *) pp, hd->blocksize);
++
++			for (j = 0; j < hd->blocksize / 4 && pp[j]; j++) {
++				disk_read(hd->device, pp[j] * hd->blocksize, buf, hd->blocksize);
++
++				n = ((size > hd->blocksize) ? hd-> blocksize : size);
++				memcpy(mmap_head, buf, n);
++				mmap_head += n;
++				size -= n;
++			}
++		}
++	}
++
++	/* tri-indirect block number */
++	if (inode->i_block[14]) {
++		disk_read(hd->device, inode->i_block[14] * hd->blocksize, (char *) p, hd->blocksize);
++
++		for (i = 0; i < hd->blocksize / 4 && p[i]; i++) {
++			disk_read(hd->device, p[i] * hd->blocksize, (char *) pp, hd->blocksize);
++
++			for (j = 0; j < hd->blocksize / 4 && pp[j]; j++) {
++				disk_read(hd->device, pp[j] * hd->blocksize, (char *) ppp, hd->blocksize);
++
++				for (k = 0; k < hd->blocksize / 4 && ppp[k]; k++) {
++					disk_read(hd->device, ppp[k] * hd->blocksize, buf, hd->blocksize);
++
++					n = ((size > hd->blocksize) ? hd->blocksize : size);
++					memcpy(mmap_head, buf, n);
++					mmap_head += n;
++					size -= n;
++				}
++			}
++		}
++	}
++
++	kfree(buf);
++	kfree(p);
++	kfree(pp);
++	kfree(ppp);
++
++	return mmap_base;
++}
+diff -u -r -N Disk/kern/ext2.h Ext2Read/kern/ext2.h
+--- Disk/kern/ext2.h	1970-01-01 01:00:00.000000000 +0100
++++ Ext2Read/kern/ext2.h	2008-10-23 15:11:55.000000000 +0200
+@@ -0,0 +1,136 @@
++#include "types.h"
++
++struct ext2_super_block {
++	u32 s_inodes_count;	/* Total number of inodes */
++	u32 s_blocks_count;	/* Total number of blocks */
++	u32 s_r_blocks_count;	/* Total number of blocks reserved for the super user */
++	u32 s_free_blocks_count;	/* Total number of free blocks */
++	u32 s_free_inodes_count;	/* Total number of free inodes */
++	u32 s_first_data_block;	/* Id of the block containing the superblock structure */
++	u32 s_log_block_size;	/* Used to compute block size = 1024 << s_log_block_size */
++	u32 s_log_frag_size;	/* Used to compute fragment size */
++	u32 s_blocks_per_group;	/* Total number of blocks per group */
++	u32 s_frags_per_group;	/* Total number of fragments per group */
++	u32 s_inodes_per_group;	/* Total number of inodes per group */
++	u32 s_mtime;		/* Last time the file system was mounted */
++	u32 s_wtime;		/* Last write access to the file system */
++	u16 s_mnt_count;	/* How many `mount' since the last was full verification */
++	u16 s_max_mnt_count;	/* Max count between mount */
++	u16 s_magic;		/* = 0xEF53 */
++	u16 s_state;		/* File system state */
++	u16 s_errors;		/* Behaviour when detecting errors */
++	u16 s_minor_rev_level;	/* Minor revision level */
++	u32 s_lastcheck;	/* Last check */
++	u32 s_checkinterval;	/* Max. time between checks */
++	u32 s_creator_os;	/* = 5 */
++	u32 s_rev_level;	/* = 1, Revision level */
++	u16 s_def_resuid;	/* Default uid for reserved blocks */
++	u16 s_def_resgid;	/* Default gid for reserved blocks */
++	u32 s_first_ino;	/* First inode useable for standard files */
++	u16 s_inode_size;	/* Inode size */
++	u16 s_block_group_nr;	/* Block group hosting this superblock structure */
++	u32 s_feature_compat;
++	u32 s_feature_incompat;
++	u32 s_feature_ro_compat;
++	u8 s_uuid[16];		/* Volume id */
++	char s_volume_name[16];	/* Volume name */
++	char s_last_mounted[64];	/* Path where the file system was last mounted */
++	u32 s_algo_bitmap;	/* For compression */
++	u8 s_padding[820];
++} __attribute__ ((packed));
++
++struct disk {
++	int device;
++	struct ext2_super_block *sb;
++	u32 blocksize;
++	u16 groups;		/* Total number of groups */
++	struct ext2_group_desc *gd;
++};
++
++struct ext2_group_desc {
++	u32 bg_block_bitmap;	/* Id of the first block of the "block bitmap" */
++	u32 bg_inode_bitmap;	/* Id of the first block of the "inode bitmap" */
++	u32 bg_inode_table;	/* Id of the first block of the "inode table" */
++	u16 bg_free_blocks_count;	/* Total number of free blocks */
++	u16 bg_free_inodes_count;	/* Total number of free inodes */
++	u16 bg_used_dirs_count;	/* Number of inodes allocated to directories */
++	u16 bg_pad;		/* Padding the structure on a 32bit boundary */
++	u32 bg_reserved[3];	/* Future implementation */
++} __attribute__ ((packed));
++
++struct ext2_inode {
++	u16 i_mode;		/* File type + access rights */
++	u16 i_uid;
++	u32 i_size;
++	u32 i_atime;
++	u32 i_ctime;
++	u32 i_mtime;
++	u32 i_dtime;
++	u16 i_gid;
++	u16 i_links_count;
++	u32 i_blocks;		/* 512 bytes blocks ! */
++	u32 i_flags;
++	u32 i_osd1;
++
++	/* 
++	 * [0] -> [11] : block number (32 bits per block)
++	 * [12]        : indirect block number
++	 * [13]        : bi-indirect block number
++	 * [14]        : tri-indirect block number
++	 */
++	u32 i_block[15];
++
++	u32 i_generation;
++	u32 i_file_acl;
++	u32 i_dir_acl;
++	u32 i_faddr;
++	u8 i_osd2[12];
++} __attribute__ ((packed));
++
++struct directory_entry {
++	u32 inode;		/* inode number or 0 (unused) */
++	u16 rec_len;		/* offset to the next dir. entry */
++	u8 name_len;		/* name length */
++	u8 file_type;
++	char name;
++} __attribute__ ((packed));
++
++
++/* super_block: s_errors */
++#define	EXT2_ERRORS_CONTINUE	1
++#define	EXT2_ERRORS_RO		2
++#define	EXT2_ERRORS_PANIC	3
++#define	EXT2_ERRORS_DEFAULT	1
++
++/* inode: i_mode */
++#define	EXT2_S_IFMT	0xF000	/* format mask  */
++#define	EXT2_S_IFSOCK	0xC000	/* socket */
++#define	EXT2_S_IFLNK	0xA000	/* symbolic link */
++#define	EXT2_S_IFREG	0x8000	/* regular file */
++#define	EXT2_S_IFBLK	0x6000	/* block device */
++#define	EXT2_S_IFDIR	0x4000	/* directory */
++#define	EXT2_S_IFCHR	0x2000	/* character device */
++#define	EXT2_S_IFIFO	0x1000	/* fifo */
++
++#define	EXT2_S_ISUID	0x0800	/* SUID */
++#define	EXT2_S_ISGID	0x0400	/* SGID */
++#define	EXT2_S_ISVTX	0x0200	/* sticky bit */
++#define	EXT2_S_IRWXU	0x01C0	/* user access rights mask */
++#define	EXT2_S_IRUSR	0x0100	/* read */
++#define	EXT2_S_IWUSR	0x0080	/* write */
++#define	EXT2_S_IXUSR	0x0040	/* execute */
++#define	EXT2_S_IRWXG	0x0038	/* group access rights mask */
++#define	EXT2_S_IRGRP	0x0020	/* read */
++#define	EXT2_S_IWGRP	0x0010	/* write */
++#define	EXT2_S_IXGRP	0x0008	/* execute */
++#define	EXT2_S_IRWXO	0x0007	/* others access rights mask */
++#define	EXT2_S_IROTH	0x0004	/* read */
++#define	EXT2_S_IWOTH	0x0002	/* write */
++#define	EXT2_S_IXOTH	0x0001	/* execute */
++
++struct disk *ext2_get_disk_info(int);
++struct ext2_super_block *ext2_read_sb(int);
++struct ext2_group_desc *ext2_read_gd(struct disk *);
++
++struct ext2_inode *ext2_read_inode(struct disk *, int);
++char *ext2_read_file(struct disk *, struct ext2_inode *);
+diff -u -r -N Disk/kern/kernel.c Ext2Read/kern/kernel.c
+--- Disk/kern/kernel.c	2008-12-08 14:20:29.000000000 +0100
++++ Ext2Read/kern/kernel.c	2008-12-08 14:27:42.000000000 +0100
+@@ -9,6 +9,8 @@
+ #include "boot.h"
+ #include "disk.h"
+ #include "kmalloc.h"
++#include "ext2.h"
++
+ 
+ void ok_msg(void)
+ {
+@@ -100,39 +102,58 @@
+ 	load_task((char *) &task1, 0x2000);
+ 	load_task((char *) &task2, 0x2000);
+ 
+-	/* 
+-	 * Ce bloc teste les fonctions de lecture et d'ecriture IDE 
+-	 */
+ 	{
+-		/* Test d'ecriture */
+-		char *msg = "Hello world\n";
+-		char *buf;
++		char *mmap;
+ 		int i;
+ 
+-		buf = (char *) kmalloc(512);
+-		for (i = 0; i < 512; i++)
+-			buf[i] = 0;
+-		memcpy((char *) buf, (char *) msg, strlen(msg) + 1);
+-		printk("Test d'ecriture sur disque\n");
+-		bl_write(0, 2, 1, buf);
+-
+-		/* Test de lecture */
+-		for (i = 0; i < 512; i++)
+-			buf[i] = 0;
+-		bl_read(0, 2, 1, buf);
+-		printk("Test de lecture sur disque\n");
+-		printk("buf: %s\n", buf);
++		struct disk *hd;
++		struct ext2_inode *inode;
++
++		kattr = 0x47;
++		printk("\nTesting Ext2\n");
++		kattr = 0x07;
++
++		/*
++		 * On alloue une structure pour stocker les informations
++		 * relative au filesysteme
++		 * Note : la fonction ext2_get_disk_info() fait lit le superbloc et le
++		 * tableau des descripteurs de groupes.
++		 */
++		hd = ext2_get_disk_info(0);
++
++		/* 
++		 * On affiche ensuite quelques infos.
++		 */
++		kattr = 0x0E;
++		printk("Group descriptor info for group[0]:\n");
++		kattr = 0x07;
++		printk("free blocks: %d, free inodes: %d\n",
++		     hd->gd[0].bg_free_blocks_count, hd->gd[0].bg_free_inodes_count);
++
++		/*
++		 * Lecture d'une inode
++		 */
++		kattr = 0x0E;
++		printk("Infos about inode 14:\n");
++		kattr = 0x07;
++		inode = ext2_read_inode(hd, 14);
++		printk
++		    ("i_mode: %4x, i_uid: %d, i_gid: %d, i_size:%d, i_links_count:%d\n",
++		     inode->i_mode, inode->i_uid, inode->i_gid, inode->i_size, inode->i_links_count);
++
++		/*
++		 * Lecture et affichage du fichier associe a cette inode
++		 */
++		kattr = 0x0E;
++		printk("File content (inode 14) :\n");
++		kattr = 0x07;
++		mmap = ext2_read_file(hd, inode);
++		for (i = 0; i < inode->i_size; i++)
++			putcar(mmap[i]);
++		printk("\n");
+ 
+-		printk("System halted\n");
++		hide_cursor();
+ 		asm("hlt");
+ 	}
+ 
+-	kattr = 0x47;
+-	printk("Interrupts are enable. System is ready !\n\n");
+-	kattr = 0x07;
+-	hide_cursor();
+-
+-	sti;
+-
+-	while (1);
+ }
+diff -u -r -N Disk/kern/Makefile Ext2Read/kern/Makefile
+--- Disk/kern/Makefile	2008-10-06 13:02:11.000000000 +0200
++++ Ext2Read/kern/Makefile	2008-10-06 16:11:40.000000000 +0200
+@@ -3,7 +3,7 @@
+ 
+ all: $(OBJ) 
+ 
+-kernel: boot.o kernel.o screen.o lib.o gdt.o idt.o interrupt.o int.o pic.o syscalls.o mm.o process.o printk.o schedule.o sched.o kmalloc.o disk.o
++kernel: boot.o kernel.o screen.o lib.o gdt.o idt.o interrupt.o int.o pic.o syscalls.o mm.o process.o printk.o schedule.o sched.o kmalloc.o disk.o ext2.o
+ 	ld -Ttext=100000 --entry=_start $^ -o $@
+ 
+ boot.o: boot.asm
+@@ -23,3 +23,4 @@
+ 
+ indent: 
+ 	indent -kr -i8 -ts8 *.c *.h
++

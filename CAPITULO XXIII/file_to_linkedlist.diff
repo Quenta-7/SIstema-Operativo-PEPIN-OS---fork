@@ -1,0 +1,838 @@
+diff -u -r -N File/kern/elf.c LinkedList/kern/elf.c
+--- File/kern/elf.c	2008-12-08 16:24:08.000000000 +0100
++++ LinkedList/kern/elf.c	2008-12-08 16:23:37.000000000 +0100
+@@ -20,12 +20,13 @@
+ 		return 0;
+ }
+ 
+-u32 load_elf(char *file, struct page_directory * pd, struct page_list * pglist)
++u32 load_elf(char *file, struct page_directory * pd, struct list_head *pglist)
+ {
+ 	char *p;
+ 	u32 v_begin, v_end, v_addr;
+ 	Elf32_Ehdr *hdr;
+ 	Elf32_Phdr *p_entry;
++	struct page *pg;
+ 	int i, pe;
+ 
+ 	hdr = (Elf32_Ehdr *) file;
+@@ -49,30 +50,26 @@
+ 			for (v_addr = v_begin; v_addr < v_end; v_addr += PAGESIZE) {
+ 
+ 				if (v_addr < USER_OFFSET) {
+-					printk ("File can't load exec below %p\n", USER_OFFSET);
++					printk ("INFO: load_elf(): can't load executable below %p\n", USER_OFFSET);
+ 					return 0;
+ 				}
+ 
+ 				if (v_addr > USER_STACK) {
+-					printk ("File can't load exec above %p\n", USER_STACK);
++					printk ("INFO: load_elf(): can't load executable above %p\n", USER_STACK);
+ 					return 0;
+ 				}
+ 
+ 				if (get_p_addr((char *) v_addr) == 0) {
+-					if (pglist->page) {
+-						pglist->next = (struct page_list *) kmalloc(sizeof (struct page_list));
+-						pglist->next->next = 0;
+-						pglist->next->prev = pglist;
+-						pglist = pglist->next;
+-					}
+-					pglist->page = (struct page *) kmalloc(sizeof(struct page));
+-					pglist->page->p_addr = get_page_frame();
+-					pglist->page->v_addr = (char *) (v_addr & 0xFFFFF000);
+-					pd_add_page(pglist->page->v_addr, pglist->page->p_addr, PG_USER, pd);
++					pg = (struct page *) kmalloc(sizeof(struct page));
++					pg->p_addr = get_page_frame();
++					pg->v_addr = (char *) (v_addr & 0xFFFFF000);
++					list_add(&pg->list, pglist);
++					pd_add_page(pg->v_addr, pg->p_addr, PG_USER, pd);
+ 				}
+ 			}
+ 
+ 			memcpy((char *) v_begin, (char *) (file + p_entry->p_offset), p_entry->p_filesz);
++
+ 			if (p_entry->p_memsz > p_entry->p_filesz)
+ 				for (i = p_entry->p_filesz, p = (char *) p_entry->p_vaddr; i < p_entry->p_memsz; i++)
+ 					p[i] = 0;
+diff -u -r -N File/kern/elf.h LinkedList/kern/elf.h
+--- File/kern/elf.h	2008-10-22 12:51:03.000000000 +0200
++++ LinkedList/kern/elf.h	2008-12-08 13:03:57.000000000 +0100
+@@ -1,5 +1,5 @@
+-
+ #include "types.h"
++#include "list.h"
+ #include "mm.h"
+ 
+ /*
+@@ -83,4 +83,5 @@
+ #define	PT_HIPROC  0x7fffffff
+ 
+ int is_elf(char *);
+-u32 load_elf(char *, struct page_directory *, struct page_list *);
++u32 load_elf(char *, struct page_directory *, struct list_head *);
++
+diff -u -r -N File/kern/file.c LinkedList/kern/file.c
+--- File/kern/file.c	2008-10-30 14:40:35.000000000 +0100
++++ LinkedList/kern/file.c	2008-12-08 11:51:58.000000000 +0100
+@@ -1,4 +1,5 @@
+ #include "lib.h"
++#include "list.h"
+ #include "kmalloc.h"
+ #include "file.h"
+ #include "process.h"
+@@ -21,9 +22,11 @@
+ 	fp->inode = ext2_read_inode(disk, fp->inum);
+ 	fp->mmap = 0;
+ 	fp->parent = fp;
+-	fp->leaf = (struct file *) get_dir_entries(fp);
+-	fp->next = 0;
+-	fp->prev = 0;
++
++	INIT_LIST_HEAD(&fp->leaf);
++	get_dir_entries(fp);
++
++	INIT_LIST_HEAD(&fp->sibling);
+ 
+ 	return fp;
+ }
+@@ -47,25 +50,22 @@
+ 
+ 	//// printk("DEBUG: is_cached_leaf(): looking for %s in %s\n", filename, dir->name);
+ 
+-	leaf = dir->leaf;
+-	while (leaf) {
++	list_for_each_entry(leaf, &dir->leaf, sibling){
+ 		if (strcmp(leaf->name, filename) == 0)
+ 			return leaf;
+-		leaf = leaf->next;
+-	} 
++	}
+ 
+ 	return (struct file *) 0;
+ }
+ 
+ /*
+- * get_dir_entries(): retourne la liste chainee des sous-repertoires
+- * appartenant au repertoire passe en argument.
+- * Les structures de fichier des sous-repertoires sont ajoutees au cache.
++ * get_dir_entries(): met a jour la liste des sous-repertoires du repertoire
++ * passe en argument.
+  */
+-struct file *get_dir_entries(struct file *dir)
++int get_dir_entries(struct file *dir)
+ {
+ 	struct directory_entry *dentry;
+-	struct file *firstleaf, *leaf, *prevleaf;
++	struct file *leaf;
+ 	u32 dsize;
+ 	char *filename;
+ 	int f_toclose;		
+@@ -82,7 +82,7 @@
+ 	 */
+ 	if (!is_directory(dir)) {
+ 		printk("get_dir_entries() error: %s is not a directory\n", dir->name);
+-		return (struct file *) 0;
++		return -1;
+ 	}
+ 
+ 	/* 
+@@ -103,8 +103,6 @@
+ 	dsize = dir->inode->i_size;			/* taille du repertoire */
+ 	dentry = (struct directory_entry *) dir->mmap;
+ 
+-	firstleaf = prevleaf = dir->leaf;
+-
+ 	while (dentry->inode && dsize) {
+ 		filename = (char *) kmalloc(dentry->name_len + 1);
+ 		memcpy(filename, &dentry->name, dentry->name_len);
+@@ -131,24 +129,9 @@
+ 				leaf->inode = 0;
+ 				leaf->mmap = 0;
+ 				leaf->parent = dir;
+-				leaf->leaf = 0;
+-
+-				/* Chainage avec la feuille precedente et la suivante */
+-				if (prevleaf) {		
+-					leaf->next = prevleaf->next;
+-					if (prevleaf->next) 
+-						prevleaf->next->prev = leaf;
+-					prevleaf->next = leaf;
+-					leaf->prev = prevleaf;
+-				}
+-				else {
+-					leaf->next = 0;
+-					leaf->prev = 0;
+-					firstleaf = leaf;
+-				}
++				INIT_LIST_HEAD(&leaf->leaf);
++				list_add(&leaf->sibling, &dir->leaf);
+ 			}
+-
+-			prevleaf = leaf;
+ 		}
+ 
+ 		kfree(filename);
+@@ -158,14 +141,12 @@
+ 		dentry = (struct directory_entry *) ((char *) dentry + dentry->rec_len);
+ 	}
+ 
+-	dir->leaf = firstleaf;
+-
+ 	if (f_toclose == 1) {
+ 		kfree(dir->mmap);
+ 		dir->mmap = 0;
+ 	}
+ 
+-	return firstleaf;
++	return 0;
+ }
+ 
+ /*
+diff -u -r -N File/kern/file.h LinkedList/kern/file.h
+--- File/kern/file.h	2008-10-30 13:21:39.000000000 +0100
++++ LinkedList/kern/file.h	2008-12-08 12:34:09.000000000 +0100
+@@ -7,10 +7,10 @@
+ 	struct ext2_inode *inode;
+ 	char *mmap;		/* buffer (if opened) */
+ 	int opened;		/* number of process that have opened the file */
++
+ 	struct file *parent;	/* parent directory */
+-	struct file *leaf;	/* child files linked list */
+-	struct file *next;	/* sibling */
+-	struct file *prev;	/* sibling */
++	struct list_head leaf;	/* child files linked list */
++	struct list_head sibling;	/* siblings */
+ };
+ 
+ struct open_file {
+@@ -25,5 +25,5 @@
+ struct file *init_root(struct disk *);
+ int is_directory(struct file *);
+ struct file *is_cached_leaf(struct file *, char *);
+-struct file *get_dir_entries(struct file *);
++int get_dir_entries(struct file *);
+ struct file *path_to_file(char *);
+diff -u -r -N File/kern/kernel.c LinkedList/kern/kernel.c
+--- File/kern/kernel.c	2008-12-08 15:00:29.000000000 +0100
++++ LinkedList/kern/kernel.c	2008-12-08 15:02:43.000000000 +0100
+@@ -79,11 +79,14 @@
+ 		f_root = init_root(hd);
+ 		ok_msg();
+ 
+-		/* Initialise le thread kernel */
++		/* 
++		 * Initialise le thread kernel 
++		 */
+ 		current = &p_list[0];
+ 		current->pid = 0;
+ 		current->state = 1;
+ 		current->regs.cr3 = (u32) pd0;
++		current->pwd = f_root;
+ 
+ 		/* Lancement de taches */
+ 		fp = path_to_file("/tmp/task1");
+diff -u -r -N File/kern/list.h LinkedList/kern/list.h
+--- File/kern/list.h	1970-01-01 01:00:00.000000000 +0100
++++ LinkedList/kern/list.h	2008-12-08 13:12:54.000000000 +0100
+@@ -0,0 +1,60 @@
++
++#ifndef __LIST__
++#define __LIST__
++
++
++struct list_head {
++	struct list_head *next, *prev;
++};
++
++#define LIST_HEAD_INIT(name) { &(name), &(name) }
++
++#define LIST_HEAD(name) \
++	struct list_head name = LIST_HEAD_INIT(name)
++
++static inline void INIT_LIST_HEAD(struct list_head *list)
++{
++	list->next = list;
++	list->prev = list;
++}
++
++static inline void list_add(struct list_head *new, struct list_head *head)
++{
++	new->next = head->next;
++	new->prev = head;
++	head->next->prev = new;
++	head->next = new;
++}
++
++static inline void list_del(struct list_head *p)
++{
++	p->next->prev = p->prev;
++	p->prev->next = p->next;
++	p->next = 0;
++	p->prev = 0;
++}
++
++static inline int list_empty(const struct list_head *head)
++{
++	return head->next == head;
++}
++
++#define list_entry(ptr, type, member) \
++	(type*) ((char*) ptr - (char*) &((type*)0)->member)
++
++#define list_first_entry(head, type, member) \
++	list_entry((head)->next, type, member)
++
++#define list_for_each(p, head) \
++	for (p = (head)->next; p != (head); p = p->next) 
++
++#define list_for_each_safe(p, n, head) \
++	for (p = (head)->next, n = p->next; p != (head); p = n, n = n->next) 
++
++#define list_for_each_entry(p, head, member)				\
++	for (p = list_entry((head)->next, typeof(*p), member);		\
++	     &p->member != (head);					\
++	     p = list_entry(p->member.next, typeof(*p), member))	\
++
++
++#endif	/* __LIST__ */
+diff -u -r -N File/kern/mm.c LinkedList/kern/mm.c
+--- File/kern/mm.c	2008-12-01 16:10:03.000000000 +0100
++++ LinkedList/kern/mm.c	2008-12-08 13:09:11.000000000 +0100
+@@ -37,7 +37,7 @@
+ struct page* get_page_from_heap(void)
+ {
+ 	struct page *pg;
+-	struct vm_area *p;
++	struct vm_area *area;
+ 	char *v_addr, *p_addr;
+ 
+ 	/* Prend une page physique libre */
+@@ -48,24 +48,20 @@
+ 	}
+ 
+ 	/* Verifie si il y a une page virtuelle libre */
+-	if (free_vm->vm_end == free_vm->vm_start) {
++	if (list_empty(&kern_free_vm)) {
+ 		printk ("PANIC: get_page_from_heap(): not memory left in page heap. System halted !\n");
+ 		asm("hlt");
+ 	}
+ 
+-	/* Prend une page virtuelle libre */
+-	v_addr = free_vm->vm_start;
+-
+-	if (free_vm->vm_end - free_vm->vm_start == PAGESIZE) {
+-		if (free_vm->next) {
+-			p = free_vm;
+-			free_vm = free_vm->next;
+-			free_vm->prev = 0;
+-			kfree(p);
+-		}
+-	}
+-	else {
+-		free_vm->vm_start += PAGESIZE;
++	/* Prend la premiere page virtuelle libre de disponible */
++	area = list_first_entry(&kern_free_vm, struct vm_area, list);
++	v_addr = area->vm_start;
++
++	/* Met a jour la liste de pages libres dans l'espace virtuel du noyau */
++	area->vm_start += PAGESIZE;
++	if (area->vm_start == area->vm_end) {
++		list_del(&area->list);
++		kfree(area);
+ 	}
+ 
+ 	/* Met a jour l'espace d'adressage du noyau */
+@@ -75,13 +71,15 @@
+ 	pg = (struct page*) kmalloc(sizeof(struct page));
+ 	pg->v_addr = v_addr;
+ 	pg->p_addr = p_addr;
++	pg->list.next = 0;
++	pg->list.prev = 0;
+ 
+ 	return pg;
+ }
+ 
+ int release_page_from_heap(char *v_addr)
+ {
+-	struct vm_area *p, *to_del, *new_vm_area;
++	struct vm_area *next_area, *prev_area, *new_area;
+ 	char *p_addr;
+ 
+ 	/* Retrouve la page frame associee a v_addr et la libere */
+@@ -98,34 +96,29 @@
+ 	pd_remove_page(v_addr);
+ 
+ 	/* Met a jour la liste d'adresses virtuelles libres */
+-	p = free_vm;
+-	while (p->vm_start < v_addr && p->next)
+-		p = p->next;
+-
+-	//// printk("DEBUG: v_addr: %p, p->vm_start: %p, p->vm_end: %p\n", v_addr, p->vm_start, p->vm_end);
+-	if (v_addr + PAGESIZE == p->vm_start) {
+-		p->vm_start = v_addr;
+-		if (p->prev && p->prev->vm_end == p->vm_start) {
+-			to_del = p->prev;
+-			p->vm_start = p->prev->vm_start;
+-			p->prev = p->prev->prev;
+-			if (p->prev)
+-				p->prev->next = p;
+-			kfree(to_del);
++	list_for_each_entry(next_area, &kern_free_vm, list) {
++		if (next_area->vm_start > v_addr)
++			break;
++	}
++
++	prev_area = list_entry(next_area->list.prev, struct vm_area, list);
++	
++	if (prev_area->vm_end == v_addr) {
++		prev_area->vm_end += PAGESIZE;
++		if (prev_area->vm_end == next_area->vm_start) {
++			prev_area->vm_end = next_area->vm_end;
++			list_del(&next_area->list);
++			kfree(next_area);
+ 		}
+ 	}
+-	else if (p->prev && p->prev->vm_end == v_addr) {
+-		p->prev->vm_end += PAGESIZE;
++	else if (next_area->vm_start == v_addr + PAGESIZE) {
++		next_area->vm_start = v_addr;
+ 	}
+-	else if (v_addr + PAGESIZE < p->vm_start) {
+-		new_vm_area = (struct vm_area*) kmalloc(sizeof(struct vm_area));
+-		new_vm_area->vm_start = v_addr;
+-		new_vm_area->vm_end = v_addr + PAGESIZE;
+-		new_vm_area->prev = p->prev;
+-		new_vm_area->next = p;
+-		p->prev = new_vm_area;
+-		if (new_vm_area->prev)
+-			new_vm_area->prev->next = new_vm_area;
++	else if (next_area->vm_start > v_addr + PAGESIZE) {
++		new_area = (struct vm_area*) kmalloc(sizeof(struct vm_area));
++		new_area->vm_start = v_addr;
++		new_area->vm_end = v_addr + PAGESIZE;
++		list_add(&new_area->list, &prev_area->list);
+ 	}
+ 	else {
+ 		printk ("PANIC: release_page_from_heap(): corrupted linked list. System halted !\n");
+@@ -143,6 +136,7 @@
+ {
+ 	int pg, pg_limit;
+ 	unsigned long i;
++	struct vm_area *p;
+ 
+ 	/* Numero de la derniere page */
+ 	pg_limit = (high_mem * 1024) / PAGESIZE;
+@@ -184,11 +178,11 @@
+ 	ksbrk(1);
+ 
+ 	/* Initialisation de la liste d'adresses virtuelles libres */
+-	free_vm = (struct vm_area*) kmalloc(sizeof(struct vm_area));
+-	free_vm->vm_start = (char*) KERN_PG_HEAP;
+-	free_vm->vm_end = (char*) KERN_PG_HEAP_LIM;
+-	free_vm->next = 0;
+-	free_vm->prev = 0;
++	p = (struct vm_area*) kmalloc(sizeof(struct vm_area));
++	p->vm_start = (char*) KERN_PG_HEAP;
++	p->vm_end = (char*) KERN_PG_HEAP_LIM;
++	INIT_LIST_HEAD(&kern_free_vm);
++	list_add(&p->list, &kern_free_vm);
+ 
+ 	return;
+ }
+@@ -223,31 +217,29 @@
+ 
+ 
+ 	/* Mise a jour de la liste des tables de pages de l'espace utilisateur */
+-	pd->pt = 0;
++	INIT_LIST_HEAD(&pd->pt);
+ 
+ 	return pd;
+ }
+ 
+ int pd_destroy(struct page_directory *pd)
+ {
+-	struct page_list *pgh, *oldpgh;
+-
+-	/* Libere la page correspondant au repertoire */
+-	release_page_from_heap(pd->base->v_addr);
++	struct page *pg;
++	struct list_head *p, *n;
+ 
+ 	/* Libere les pages correspondant aux tables */
+-	pgh = pd->pt;
+-
+-	while (pgh) {
+-		release_page_from_heap(pgh->page->v_addr);
+-		oldpgh = pgh;
+-		pgh = pgh->next;
+-		kfree(oldpgh);
++	list_for_each_safe(p, n, &pd->pt) {
++		pg = list_entry(p, struct page, list);
++		release_page_from_heap(pg->v_addr);
++		list_del(p);
++		kfree(pg);
+ 	}
+ 
++	/* Libere la page correspondant au repertoire */
++	release_page_from_heap(pd->base->v_addr);
+ 	kfree(pd);
+ 
+-	return 1;
++	return 0;
+ }
+ 
+ /* 
+@@ -279,7 +271,7 @@
+ }
+ 
+ /* 
+- * Met a jour le rep. de pages courant
++ * Met a jour le repertoire de pages courant
+  * input:
+  * 	v_addr : adresse lineaire de la page 
+  * 	p_addr : adresse physique de la page allouee 
+@@ -290,8 +282,7 @@
+ 	u32 *pde;		/* adresse virtuelle de l'entree du repertoire de pages */
+ 	u32 *pte;		/* adresse virtuelle de l'entree de la table de pages */
+ 	u32 *pt;		/* adresse virtuelle de la table de pages */
+-	struct page *newpg;
+-	struct page_list *pglist;
++	struct page *pg;
+ 	int i;
+ 
+ 	//// printk("DEBUG: pd_add_page(%p, %p, %d)\n", v_addr, p_addr, flags); /* DEBUG */
+@@ -314,33 +305,19 @@
+ 		/* 
+ 		 * Allocation d'une page pour y mettre la table. 
+ 		 */
+-		newpg = get_page_from_heap();
++		pg = get_page_from_heap();
+ 
+ 		/* On initialise la nouvelle table de pages */
+-		pt = (u32 *) newpg->v_addr;
++		pt = (u32 *) pg->v_addr;
+ 		for (i = 1; i < 1024; i++)
+ 			pt[i] = 0;
+ 
+ 		/* On ajoute l'entree correspondante dans le repertoire */
+-		*pde = (u32) newpg->p_addr | (PG_PRESENT | PG_WRITE | flags);
++		*pde = (u32) pg->p_addr | (PG_PRESENT | PG_WRITE | flags);
+ 
+ 		/* On rajoute la nouvelle page dans la structure  passee en parametre */
+-		if (pd) {
+-			if (pd->pt) {
+-				pglist = (struct page_list *) kmalloc(sizeof(struct page_list));
+-				pglist->page = newpg;
+-				pglist->next = pd->pt;
+-				pglist->prev = 0;
+-				pd->pt->prev = pglist;
+-				pd->pt = pglist;
+-			} else {
+-				pd->pt = (struct page_list *) kmalloc(sizeof(struct page_list));
+-				pd->pt->page = newpg;
+-				pd->pt->next = 0;
+-				pd->pt->prev = 0;
+-			}
+-		}
+-
++		if (pd) 
++			list_add(&pg->list, &pd->pt);
+ 	}
+ 
+ 	pte = (u32 *) (0xFFC00000 | (((u32) v_addr & 0xFFFFF000) >> 10));
+diff -u -r -N File/kern/mm.h LinkedList/kern/mm.h
+--- File/kern/mm.h	2008-12-01 15:30:34.000000000 +0100
++++ LinkedList/kern/mm.h	2008-12-08 10:37:19.000000000 +0100
+@@ -1,4 +1,5 @@
+ #include "types.h"
++#include "list.h"
+ 
+ #define	PAGESIZE 	4096
+ #define	RAM_MAXSIZE	0x100000000
+@@ -42,24 +43,18 @@
+ struct page {
+ 	char *v_addr;
+ 	char *p_addr;
+-};
+-
+-struct page_list {
+-	struct page *page;
+-	struct page_list *next;
+-	struct page_list *prev;
++	struct list_head list;
+ };
+ 
+ struct page_directory {
+ 	struct page *base;
+-	struct page_list *pt;
++	struct list_head pt;
+ };
+ 
+ struct vm_area {
+ 	char *vm_start;	
+ 	char *vm_end;	/* exclude */
+-	struct vm_area *next;
+-	struct vm_area *prev;
++	struct list_head list;
+ };
+ 
+ #endif
+@@ -69,7 +64,7 @@
+ char *kern_heap;
+ 
+ /* Pointe sur le debut de la liste des pages libres du noyau */
+-struct vm_area *free_vm;
++struct list_head kern_free_vm;
+ 
+ 
+ #ifdef __MM__
+diff -u -r -N File/kern/process.c LinkedList/kern/process.c
+--- File/kern/process.c	2008-12-08 14:44:30.000000000 +0100
++++ LinkedList/kern/process.c	2008-12-08 15:02:58.000000000 +0100
+@@ -1,4 +1,3 @@
+-
+ #include "types.h"
+ #include "io.h"
+ #include "lib.h"
+@@ -7,6 +6,7 @@
+ #include "ext2.h"
+ #include "elf.h"
+ #include "file.h"
++#include "list.h"
+ 
+ #define __PLIST__
+ #include "process.h"
+@@ -17,8 +17,6 @@
+  */
+ int load_task(struct disk *hd, struct ext2_inode *inode)
+ {
+-	struct page_directory *pd;
+-	struct page_list *pglist;
+ 	struct page *kstack;
+ 
+ 	char *file;
+@@ -34,50 +32,50 @@
+ 	 */
+ 	pid = 1;
+ 	while (p_list[pid].state != 0 && pid++ < MAXPID);
+-
+ 	if (p_list[pid].state != 0) {
+ 		printk("PANIC: not enough slot for processes\n");
+ 		return 0;
+ 	}
+ 
++	n_proc++;
++	p_list[pid].pid = pid;
++
+ 	/* Cree un repertoire de pages */
+-	pd = pd_create();
++	p_list[pid].pd = pd_create();
++
++	/* Initialise la liste des pages frame utilisees */
++	INIT_LIST_HEAD(&p_list[pid].pglist);
+ 
+ 	/* 
+-	 * On change d'espace d'adressage pour passer sur ce nouveau repertoire
+-	 * de pages. Cette astuce permet de le mettre a jour facilement en
+-	 * utilisant la fonction pd_add_page() 
++	 * On change d'espace d'adressage pour passer sur celui du nouveau
++	 * processus.
+ 	 */
+-	asm("mov %0, %%eax; mov %%eax, %%cr3"::"m"(pd->base->p_addr));
++	asm("mov %0, %%eax; mov %%eax, %%cr3"::"m"(p_list[pid].pd->base->p_addr));
+ 
+ 	/* 
+-	 * Charge le fichier et l'executable en memoire
++	 * Charge l'executable en memoire. En cas d'echec, on libere les
++	 * ressources precedement allouees.
+ 	 */
+ 	file = ext2_read_file(hd, inode);
+-	pglist = (struct page_list *) kmalloc(sizeof(struct page_list));
+-	pglist->page = 0;
+-	pglist->next = 0;
+-	pglist->prev = 0;
+-	e_entry = (u32) load_elf(file, pd, pglist);
++	e_entry = (u32) load_elf(file, p_list[pid].pd, &p_list[pid].pglist);
+ 	kfree(file);
+-	if (e_entry == 0) {
++	if (e_entry == 0) {	/* echec */
+ 		asm("mov %0, %%eax ;mov %%eax, %%cr3"::"m" (current->regs.cr3));
+-		pd_destroy(pd);
++		pd_destroy(p_list[pid].pd);
+ 		return 0;
+ 	}
+ 
+-	/* Cree la pile utilisateur */
++	/* 
++	 * Cree la pile utilisateur 
++	 * FIXME: la pile n'occupe qu'une seule page !
++	 */
+ 	ustack = get_page_frame();
+-	pd_add_page((char *) USER_STACK, ustack, PG_USER, pd);
++	pd_add_page((char *) USER_STACK, ustack, PG_USER, p_list[pid].pd);
+ 
+ 	/* Cree la pile noyau */
+ 	kstack = get_page_from_heap();
+ 
+-	n_proc++;
+-
+-	p_list[pid].pid = pid;
+-
+-	/* Initialise les registres */
++	/* Initialise le reste des registres et des attributs */
+ 	p_list[pid].regs.ss = 0x33;
+ 	p_list[pid].regs.esp = USER_STACK + PAGESIZE - 16;
+ 	p_list[pid].regs.eflags = 0x0;
+@@ -87,7 +85,7 @@
+ 	p_list[pid].regs.es = 0x2B;
+ 	p_list[pid].regs.fs = 0x2B;
+ 	p_list[pid].regs.gs = 0x2B;
+-	p_list[pid].regs.cr3 = (u32) pd->base->p_addr;
++	p_list[pid].regs.cr3 = (u32) p_list[pid].pd->base->p_addr;
+ 
+ 	p_list[pid].kstack.ss0 = 0x18;
+ 	p_list[pid].kstack.esp0 = (u32) kstack->v_addr + PAGESIZE - 16;
+@@ -101,8 +99,8 @@
+ 	p_list[pid].regs.esi = 0;
+ 	p_list[pid].regs.edi = 0;
+ 
+-	p_list[pid].pd = pd;
+-	p_list[pid].pglist = pglist;
++	/* p_list[pid].pd; */
++	/* p_list[pid].pglist; */
+ 
+ 	p_list[pid].pwd = f_root;
+ 
+diff -u -r -N File/kern/process.h LinkedList/kern/process.h
+--- File/kern/process.h	2008-12-08 14:41:56.000000000 +0100
++++ LinkedList/kern/process.h	2008-12-08 14:49:22.000000000 +0100
+@@ -1,4 +1,5 @@
+ #include "types.h"
++#include "list.h"
+ #include "ext2.h"
+ 
+ #define KERNELMODE	0
+@@ -6,6 +7,8 @@
+ 
+ #define MAXPID	32
+ 
++#ifndef __PROCESS_STRUCT__
++#define __PROCESS_STRUCT__
+ struct process {
+ 	int pid;
+ 
+@@ -31,20 +34,15 @@
+ 	/* NOTE: redondance entre regs.cr3 et pd->base->p_addr */
+ 	struct page_directory *pd;
+ 
+-	/*
+-	 * Pages utilisées par l'executable.
+-	 */
+-	struct page_list *pglist;
+-
+-	/* Pointe sur le repertoire courant */
+-	struct file *pwd;
++	struct list_head pglist;	/* Pages utilisees par le processus (exec, data, stack) */
+ 
+-	/* Liste chainee des fichiers ouverts */
+-	struct open_file *fd;
++	struct file *pwd;		/* Pointe sur le repertoire courant */
++	struct open_file *fd;		/* Liste chainee des fichiers ouverts */
+ 
+ 	int state;		/* 0 not used, 1 ready/running, 2 sleep */
+ 
+ } __attribute__ ((packed));
++#endif
+ 
+ 
+ #ifdef __PLIST__
+diff -u -r -N File/kern/syscalls.c LinkedList/kern/syscalls.c
+--- File/kern/syscalls.c	2008-12-09 15:13:25.000000000 +0100
++++ LinkedList/kern/syscalls.c	2008-12-09 15:13:54.000000000 +0100
+@@ -1,4 +1,5 @@
+ #include "types.h"
++#include "list.h"
+ #include "lib.h"
+ #include "io.h"
+ #include "process.h"
+@@ -33,13 +34,17 @@
+ 
+ 	/* exit */
+ 	else if (sys_num == 2) {
++		int status;
+ 		u16 kss;
+ 		u32 kesp;
+-		struct page_list *pl, *oldpl;
++		struct list_head *p, *n;
++		struct page *pg;
+ 		struct open_file *fd, *fdn;
+ 
+ 		cli;
+ 
++		asm("mov %%ebx, %0": "=m"(status):);	/* FIXME: on ne fait rien de cette valeur */
++
+ 		printk("DEBUG: sys_exit(): process[%d] exit\n", current->pid);     /* DEBUG */
+ 
+ 		n_proc--;
+@@ -54,24 +59,16 @@
+ 		 */
+ 
+ 		/* Libere la memoire occupee par l'executable */
+-		pl = current->pglist;
+-		while (pl) {
+-			release_page_frame(pl->page->p_addr);
+-			kfree(pl->page);
+-			oldpl = pl;
+-			pl = pl->next;
+-			kfree(oldpl);
++		list_for_each_safe(p, n, &current->pglist) {
++			pg = list_entry(p, struct page, list);
++			release_page_frame(pg->p_addr);
++			list_del(p);
++			kfree(pg);
+ 		}
+ 
+ 		/* Libere la pile utilisateur */
+ 		release_page_frame((u32) get_p_addr((char *) USER_STACK));
+ 
+-		/* Libere la pile noyau */
+-		kss = p_list[0].regs.ss;
+-		kesp = p_list[0].regs.esp;
+-		asm("mov %0, %%ss; mov %1, %%esp;"::"m"(kss), "m"(kesp));
+-		release_page_from_heap((char *) ((u32) current->kstack.esp0 & 0xFFFFF000));
+-
+ 		/* Libere la liste des fichiers ouverts */
+ 		fd = current->fd;
+ 		while (fd) {
+@@ -87,6 +84,12 @@
+ 			fd = fdn;
+ 		}
+ 
++		/* Libere la pile noyau */
++		kss = p_list[0].regs.ss;
++		kesp = p_list[0].regs.esp;
++		asm("mov %0, %%ss; mov %1, %%esp;"::"m"(kss), "m"(kesp));
++		release_page_from_heap((char *) ((u32) current->kstack.esp0 & 0xFFFFF000));
++
+ 		/* Libere le repertoire de pages et les tables associees */
+ 		asm("mov %0, %%eax; mov %%eax, %%cr3"::"m"(pd0));
+ 		pd_destroy(current->pd);
+@@ -104,7 +107,8 @@
+ 		asm("mov %%ebx, %0": "=m"(path):);
+ 
+ 		if (!(fp = path_to_file(path))) {
+-			printk("can't chdir to %s\n", path);
++			printk("DEBUG: sys_open(): can't open %s\n", path);
++			stack_ptr[14] = -1;
+ 			return;
+ 		}
+ 
+@@ -167,6 +171,7 @@
+ 			of = of->next;
+ 			if (of == 0) {
+ 				printk ("ERROR: sys_read(): invalid file descriptor\n");
++				stack_ptr[14] = -1;
+ 				return;
+ 			}
+ 			fd--;

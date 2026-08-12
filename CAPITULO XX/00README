@@ -1,0 +1,5 @@
+
+# Pour compiler une application :
+gcc -c foo.c
+ld -Ttext=40000000 --entry=main foo.o 
+
